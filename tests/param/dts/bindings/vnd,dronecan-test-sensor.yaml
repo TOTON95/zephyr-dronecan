@@ -7,7 +7,7 @@ description: |
 
 compatible: "vnd,dronecan-test-sensor"
 
-include: base.yaml
+include: sensor-device.yaml
 
 properties:
   kind:
