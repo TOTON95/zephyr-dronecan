@@ -1,0 +1,16 @@
+# Copyright (c) 2026 3DR, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  A sensor for the parameter tests. "imu" has the sampling frequency and the full scale of the
+  accelerometer and gyroscope channels, "none" has no attributes.
+
+compatible: "vnd,dronecan-test-sensor"
+
+include: base.yaml
+
+properties:
+  kind:
+    type: string
+    required: true
+    enum: ["imu", "none"]

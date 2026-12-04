@@ -1,0 +1,77 @@
+/ {
+	imu0: test-sensor-0 {
+		compatible = "vnd,dronecan-test-sensor";
+		kind = "imu";
+	};
+
+	imu1: test-sensor-1 {
+		compatible = "vnd,dronecan-test-sensor";
+		kind = "imu";
+	};
+
+	baro0: test-sensor-2 {
+		compatible = "vnd,dronecan-test-sensor";
+		kind = "none";
+	};
+
+	dronecan0: dronecan0 {
+		compatible = "zephyr,dronecan";
+		can-buses = <&can_loopback0>;
+		node-id = <42>;
+		status = "okay";
+
+		// The attributes are listed: only those are probed
+		imu_a {
+			compatible = "zephyr,dronecan-sensor";
+			sensor = <&imu0>;
+			channels = "accel_xyz", "gyro_xyz";
+			attributes = "sampling_frequency", "full_scale";
+		};
+
+		// Not listed: all are tried and the sensor gives two of them
+		imu_b {
+			compatible = "zephyr,dronecan-sensor";
+			sensor = <&imu1>;
+			channels = "accel_xyz";
+		};
+
+		// Listed, but the sensor gives nothing
+		baro {
+			compatible = "zephyr,dronecan-sensor";
+			sensor = <&baro0>;
+			channels = "press";
+			attributes = "offset";
+		};
+
+		test_int {
+			compatible = "zephyr,dronecan-param";
+			param-name = "TEST_INT";
+			type = "integer";
+			default-value = <5 0>;
+			min-value = <0 0>;
+			max-value = <10 0>;
+		};
+
+		test_real {
+			compatible = "zephyr,dronecan-param";
+			param-name = "TEST_REAL";
+			type = "real";
+			default-value = <1 500000>;
+		};
+
+		test_bool {
+			compatible = "zephyr,dronecan-param";
+			param-name = "TEST_BOOL";
+			type = "boolean";
+			default-value = <1 0>;
+		};
+
+		// The channel is listed twice, so the name comes twice and the first one is kept
+		imu_c {
+			compatible = "zephyr,dronecan-sensor";
+			sensor = <&imu0>;
+			channels = "accel_xyz", "accel_xyz";
+			attributes = "sampling_frequency";
+		};
+	};
+};
