@@ -13,6 +13,7 @@
 #include <zephyr/sys/util.h>
 
 #include "dronecan_param.h"
+#include "dronecan_param_known.h"
 
 LOG_MODULE_DECLARE(dronecan, CONFIG_DRONECAN_LOG_LEVEL);
 
@@ -108,19 +109,61 @@ LOG_MODULE_DECLARE(dronecan, CONFIG_DRONECAN_LOG_LEVEL);
 					  PARAM_MICRO(child, max_value),			\
 				  "max-value is below the default");), ())
 
-// What each child of the node gives.
-#define PARAM_CHILD(child, X)									\
+// <child name>.<channel>.<attribute>, for a sensor that gets its channels from the known table
+#define PARAM_KNOWN_NAME(child, chan_str, attr_str)						\
+	DT_NODE_FULL_NAME(child) "." chan_str "." attr_str
+
+// Table entry of an attribute of a channel of a sensor with a known driver
+#define PARAM_KNOWN_ENTRY(child, CHAN, chan_str, ATTR, attr_str)				\
+	{											\
+		.name = PARAM_KNOWN_NAME(child, chan_str, attr_str),				\
+		.type = UTIL_CAT(PARAM_TYPE_, ATTR),						\
+		.listed = true,									\
+		.sensor = DEVICE_DT_GET(DT_PHANDLE(child, sensor)),				\
+		.chan = UTIL_CAT(SENSOR_CHAN_, CHAN),						\
+		.attr = UTIL_CAT(SENSOR_ATTR_, ATTR),						\
+	},
+
+// Build time check of the same entry
+#define PARAM_KNOWN_CHECK(child, CHAN, chan_str, ATTR, attr_str)				\
+	BUILD_ASSERT(sizeof(PARAM_KNOWN_NAME(child, chan_str, attr_str)) - 1 <=			\
+			     DRONECAN_PARAM_NAME_MAX,						\
+		     "parameter name is longer than 92 characters");
+
+// K for each attribute of the known driver of the sensor of a child, if it has one
+#define PARAM_KNOWN_MATCH(compat, child, K)							\
+	COND_CODE_1(DT_NODE_HAS_COMPAT(DT_PHANDLE(child, sensor), compat),			\
+		    (UTIL_CAT(PARAM_KNOWN_, compat)(child, K)), ())
+
+// An expression that is true if the sensor of a child is one the module knows
+#define PARAM_IS_KNOWN(compat, child) DT_NODE_HAS_COMPAT(DT_PHANDLE(child, sensor), compat) ||
+
+// What each child of the node gives. X is the macro for the entries of a sensor child that lists
+// its channels, K the one for a sensor child that takes them from the known table.
+#define PARAM_CHILD(child, X, K)								\
 	COND_CODE_1(DT_NODE_HAS_COMPAT(child, zephyr_dronecan_sensor),				\
-		    (DT_FOREACH_PROP_ELEM_VARGS(child, channels, PARAM_SENSOR_CHANNEL, X)),	\
+		    (COND_CODE_1(DT_NODE_HAS_PROP(child, channels),				\
+				 (DT_FOREACH_PROP_ELEM_VARGS(child, channels,			\
+							     PARAM_SENSOR_CHANNEL, X)),		\
+				 (PARAM_KNOWN_COMPATS(PARAM_KNOWN_MATCH, child, K)))),		\
 		    (COND_CODE_1(DT_NODE_HAS_COMPAT(child, zephyr_dronecan_param),		\
 				 (PARAM_EXTRA_ENTRY(child)), ())))
 
 #define PARAM_CHILD_CHECK(child)								\
 	COND_CODE_1(DT_NODE_HAS_COMPAT(child, zephyr_dronecan_sensor),				\
-		    (BUILD_ASSERT(DT_NODE_HAS_PROP(child, channels),				\
-				  "a zephyr,dronecan-sensor needs channels");			\
-		     DT_FOREACH_PROP_ELEM_VARGS(child, channels, PARAM_SENSOR_CHANNEL,		\
-						PARAM_SENSOR_CHECK)),				\
+		    (BUILD_ASSERT(DT_NODE_HAS_PROP(child, channels) ||				\
+				  (PARAM_KNOWN_COMPATS(PARAM_IS_KNOWN, child) 0),		\
+				  "a zephyr,dronecan-sensor needs channels, unless its sensor is "	\
+				  "one the module knows");					\
+		     BUILD_ASSERT(DT_NODE_HAS_PROP(child, channels) ||				\
+				  !DT_NODE_HAS_PROP(child, attributes),				\
+				  "attributes need channels");					\
+		     COND_CODE_1(DT_NODE_HAS_PROP(child, channels),				\
+				 (DT_FOREACH_PROP_ELEM_VARGS(child, channels,			\
+							     PARAM_SENSOR_CHANNEL,		\
+							     PARAM_SENSOR_CHECK)),		\
+				 (PARAM_KNOWN_COMPATS(PARAM_KNOWN_MATCH, child,			\
+						      PARAM_KNOWN_CHECK)))),			\
 		    (COND_CODE_1(DT_NODE_HAS_COMPAT(child, zephyr_dronecan_param),		\
 				 (PARAM_EXTRA_CHECK(child)), ())))
 
@@ -160,7 +203,7 @@ struct dronecan_param_table {
 	/* The last entry has no name, so that the table is never empty */			\
 	static const struct dronecan_param dronecan_params_##n[] = {				\
 		DT_FOREACH_CHILD_STATUS_OKAY_VARGS(DT_DRV_INST(n), PARAM_CHILD,			\
-						   PARAM_SENSOR_ENTRY){0}};			\
+						   PARAM_SENSOR_ENTRY, PARAM_KNOWN_ENTRY){0}};			\
 	static struct dronecan_param_state dronecan_param_state_##n[ARRAY_SIZE(dronecan_params_##n)]; \
 	static uint16_t dronecan_param_active_##n[ARRAY_SIZE(dronecan_params_##n)];		\
 	static struct dronecan_param_table dronecan_param_table_##n = {				\

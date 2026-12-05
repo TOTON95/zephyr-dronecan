@@ -84,10 +84,10 @@ config DRONECAN_SERVICE_PARAM
 	select SETTINGS
 	help
 	  Answer parameter requests. The parameters are the attributes of
-	  the sensors in the devicetree: every enabled sensor with a driver the
-	  module knows is included, and a zephyr,dronecan-sensor child node of
-	  the DroneCAN node changes or adds one. Extra parameters are declared as
-	  zephyr,dronecan-param children.
+	  the sensors the node exposes: each zephyr,dronecan-sensor child node of
+	  the DroneCAN node declares one, and the channels and attributes come
+	  from the child or, for a driver the module knows, from the module.
+	  Extra parameters are declared as zephyr,dronecan-param children.
 
 # TODO
 # config DRONECAN_PERIPHERAL
