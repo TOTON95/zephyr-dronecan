@@ -15,6 +15,7 @@ static const struct device *const dc = DEVICE_DT_GET(DT_NODELABEL(dronecan0));
 static const struct device *const imu0 = DEVICE_DT_GET(DT_NODELABEL(imu0));
 static const struct device *const imu1 = DEVICE_DT_GET(DT_NODELABEL(imu1));
 static const struct device *const baro0 = DEVICE_DT_GET(DT_NODELABEL(baro0));
+static const struct device *const imu2 = DEVICE_DT_GET(DT_NODELABEL(imu2));
 
 // In the order of the devicetree
 static const char *const names[] = {
@@ -24,6 +25,9 @@ static const char *const names[] = {
 	"TEST_INT",                           "TEST_REAL",
 	"TEST_BOOL",
 	"imu_c.accel_xyz.sampling_frequency",
+	// imu_k lists no channels, so they are those of the known driver
+	"imu_k.accel_xyz.sampling_frequency", "imu_k.accel_xyz.full_scale",
+	"imu_k.gyro_xyz.sampling_frequency",  "imu_k.gyro_xyz.full_scale",
 };
 
 static void before(void *fixture)
@@ -31,6 +35,7 @@ static void before(void *fixture)
 	test_sensor_reset_probes(imu0);
 	test_sensor_reset_probes(imu1);
 	test_sensor_reset_probes(baro0);
+	test_sensor_reset_probes(imu2);
 	zassert_ok(dronecan_param_init(dc));
 }
 
@@ -111,9 +116,38 @@ ZTEST(dronecan_param, test_extra_parameters)
 // imu_c lists accel_xyz twice
 ZTEST(dronecan_param, test_a_repeated_name_is_kept_once)
 {
-	zassert_equal(dronecan_param_find(dc, "imu_c.accel_xyz.sampling_frequency"),
-		      ARRAY_SIZE(names) - 1);
+	zassert_equal(dronecan_param_find(dc, "imu_c.accel_xyz.sampling_frequency"), 9);
 	zassert_equal(dronecan_param_count(dc), ARRAY_SIZE(names));
+}
+
+ZTEST(dronecan_param, test_a_known_sensor_gets_its_attributes_without_a_list)
+{
+	struct sensor_value def;
+	const struct dronecan_param *p = dronecan_param_get(dc, 10, &def);
+
+	zassert_str_equal(p->name, "imu_k.accel_xyz.sampling_frequency");
+	zassert_true(p->listed);
+	zassert_equal(p->sensor, imu2);
+	zassert_equal(p->chan, SENSOR_CHAN_ACCEL_XYZ);
+	zassert_equal(p->attr, SENSOR_ATTR_SAMPLING_FREQUENCY);
+	zassert_equal(p->type, DRONECAN_PARAM_REAL);
+	zassert_equal(def.val1, 100);
+
+	p = dronecan_param_get(dc, 13, &def);
+	zassert_str_equal(p->name, "imu_k.gyro_xyz.full_scale");
+	zassert_equal(p->chan, SENSOR_CHAN_GYRO_XYZ);
+	zassert_equal(p->attr, SENSOR_ATTR_FULL_SCALE);
+	zassert_equal(def.val1, 35);
+}
+
+// imu_b is a sensor of the known kind too, but it lists its channels and not the gyroscope
+ZTEST(dronecan_param, test_channels_listed_in_a_child_win_over_the_known_ones)
+{
+	zassert_equal(dronecan_param_find(dc, "imu_b.accel_xyz.full_scale"), 5);
+	zassert_equal(dronecan_param_find(dc, "imu_b.gyro_xyz.full_scale"), -ENOENT);
+	// A sensor has parameters only through a child, there are none with its label
+	zassert_equal(dronecan_param_find(dc, "imu0.accel_xyz.sampling_frequency"), -ENOENT);
+	zassert_equal(dronecan_param_find(dc, "imu2.accel_xyz.sampling_frequency"), -ENOENT);
 }
 
 ZTEST(dronecan_param, test_unsupported_attributes_are_left_out)
@@ -129,6 +163,7 @@ ZTEST(dronecan_param, test_only_what_is_not_listed_is_probed)
 	test_sensor_reset_probes(imu0);
 	test_sensor_reset_probes(imu1);
 	test_sensor_reset_probes(baro0);
+	test_sensor_reset_probes(imu2);
 	zassert_ok(dronecan_param_init(dc));
 
 	// imu_a: 2 channels x the 2 attributes it lists, imu_c: 1, the repeated one is not probed
@@ -137,6 +172,8 @@ ZTEST(dronecan_param, test_only_what_is_not_listed_is_probed)
 	zassert_equal(test_sensor_probes(imu1), 7);
 	// baro: 1 channel x 1 listed attribute
 	zassert_equal(test_sensor_probes(baro0), 1);
+	// imu_k: the 4 attributes of the known driver
+	zassert_equal(test_sensor_probes(imu2), 4);
 }
 
 ZTEST(dronecan_param, test_find)

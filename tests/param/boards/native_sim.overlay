@@ -14,6 +14,11 @@
 		kind = "none";
 	};
 
+	imu2: test-sensor-3 {
+		compatible = "vnd,dronecan-test-sensor";
+		kind = "imu";
+	};
+
 	dronecan0: dronecan0 {
 		compatible = "zephyr,dronecan";
 		can-buses = <&can_loopback0>;
@@ -72,6 +77,12 @@
 			sensor = <&imu0>;
 			channels = "accel_xyz", "accel_xyz";
 			attributes = "sampling_frequency";
+		};
+
+		// No channels: they are those of the driver the module knows
+		imu_k {
+			compatible = "zephyr,dronecan-sensor";
+			sensor = <&imu2>;
 		};
 	};
 };
