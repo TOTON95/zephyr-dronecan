@@ -231,6 +231,33 @@ ZTEST(dronecan_getset, test_get_a_real_and_a_boolean_parameter)
 	zassert_equal(rsp.max_value.union_tag, UAVCAN_PROTOCOL_PARAM_NUMERICVALUE_EMPTY);
 }
 
+ZTEST(dronecan_getset, test_get_the_stack_parameter)
+{
+	get("DRONECAN_STACK");
+
+	zassert_equal(rsp.value.union_tag, UAVCAN_PROTOCOL_PARAM_VALUE_STRING_VALUE);
+	zassert_true(rsp.value.string_value.len > strlen("zephyr-dronecan "));
+	zassert_mem_equal(rsp.value.string_value.data, "zephyr-dronecan ",
+			  strlen("zephyr-dronecan "));
+	// No default and no limits for a string
+	zassert_equal(rsp.default_value.union_tag, UAVCAN_PROTOCOL_PARAM_VALUE_EMPTY);
+	zassert_equal(rsp.min_value.union_tag, UAVCAN_PROTOCOL_PARAM_NUMERICVALUE_EMPTY);
+	zassert_equal(rsp.max_value.union_tag, UAVCAN_PROTOCOL_PARAM_NUMERICVALUE_EMPTY);
+}
+
+ZTEST(dronecan_getset, test_the_stack_parameter_can_not_be_set)
+{
+	struct uavcan_protocol_param_Value value = {
+		.union_tag = UAVCAN_PROTOCOL_PARAM_VALUE_STRING_VALUE,
+		.string_value = {.len = 3, .data = "abc"},
+	};
+
+	set("DRONECAN_STACK", &value);
+	zassert_equal(rsp.value.union_tag, UAVCAN_PROTOCOL_PARAM_VALUE_STRING_VALUE);
+	zassert_mem_equal(rsp.value.string_value.data, "zephyr-dronecan ",
+			  strlen("zephyr-dronecan "), "the answer shows it was not set");
+}
+
 // How a client lists the parameters: by index until the answer is empty
 ZTEST(dronecan_getset, test_the_list_by_index)
 {

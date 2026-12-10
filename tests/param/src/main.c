@@ -28,6 +28,7 @@ static const char *const names[] = {
 	// imu_k lists no channels, so they are those of the known driver
 	"imu_k.accel_xyz.sampling_frequency", "imu_k.accel_xyz.full_scale",
 	"imu_k.gyro_xyz.sampling_frequency",  "imu_k.gyro_xyz.full_scale",
+	"DRONECAN_STACK",
 };
 
 static void before(void *fixture)
@@ -174,6 +175,32 @@ ZTEST(dronecan_param, test_only_what_is_not_listed_is_probed)
 	zassert_equal(test_sensor_probes(baro0), 1);
 	// imu_k: the 4 attributes of the known driver
 	zassert_equal(test_sensor_probes(imu2), 4);
+}
+
+ZTEST(dronecan_param, test_the_parameter_every_node_has)
+{
+	char buf[128];
+	struct sensor_value v = {0};
+	const struct dronecan_param *p = dronecan_param_get(dc, 14, NULL);
+	int len;
+
+	zassert_str_equal(p->name, "DRONECAN_STACK");
+	zassert_equal(p->type, DRONECAN_PARAM_STRING);
+	zassert_true(p->read_only);
+	zassert_is_null(p->sensor);
+
+	len = dronecan_param_read_string(dc, 14, buf, sizeof(buf));
+	zassert_true(len > (int)strlen("zephyr-dronecan "), "%d", len);
+	zassert_mem_equal(buf, "zephyr-dronecan ", strlen("zephyr-dronecan "));
+	zassert_not_null(strstr(buf, ", Zephyr "), "%s", buf);
+	zassert_equal(strlen(buf), len);
+
+	// DRONECAN_STACK is a string and it is read only
+	zassert_equal(dronecan_param_read_string(dc, 14, buf, 4), -ENOSPC);
+	zassert_equal(dronecan_param_read_string(dc, 0, buf, sizeof(buf)), -EINVAL);
+	zassert_equal(dronecan_param_read(dc, 14, &v), -ENOTSUP);
+	zassert_equal(dronecan_param_write(dc, 14, &v), -EPERM);
+	zassert_equal(dronecan_param_find(dc, "DRONECAN_STACK"), 14);
 }
 
 ZTEST(dronecan_param, test_find)
