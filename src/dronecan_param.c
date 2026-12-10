@@ -12,6 +12,10 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/util.h>
 
+#include <canard.h>
+#include <dronecan.h>
+#include <uavcan.protocol.param.GetSet.h>
+
 #include "dronecan_param.h"
 #include "dronecan_param_known.h"
 
@@ -195,6 +199,8 @@ struct dronecan_param_table {
 	uint16_t *active; // indexes in params of the parameters the node has
 	uint16_t num;
 	uint16_t num_active;
+	bool probed; // the sensors were probed by the first start of the node
+	struct dronecan_service getset;
 };
 
 #define PARAM_INSTANCE(n)									\
@@ -344,4 +350,211 @@ int dronecan_param_read(const struct device *dev, uint16_t index, struct sensor_
 
 	*val = t->state[t->active[index]].value;
 	return 0;
+}
+
+int dronecan_param_write(const struct device *dev, uint16_t index, const struct sensor_value *val)
+{
+	struct dronecan_param_table *t = table_of(dev);
+	const struct dronecan_param *p;
+	int64_t v;
+
+	if (t == NULL || index >= t->num_active || val == NULL) {
+		return -EINVAL;
+	}
+
+	p = &t->params[t->active[index]];
+	if (p->sensor != NULL) {
+		return sensor_attr_set(p->sensor, p->chan, p->attr, val);
+	}
+
+	v = (int64_t)val->val1 * 1000000 + val->val2;
+	if ((p->has_min && v < (int64_t)p->min.val1 * 1000000 + p->min.val2) ||
+	    (p->has_max && v > (int64_t)p->max.val1 * 1000000 + p->max.val2)) {
+		return -ERANGE;
+	}
+	t->state[t->active[index]].value = *val;
+	return 0;
+}
+
+// GetSet
+
+static const struct dronecan_msg_desc getset_desc = {
+	.id = UAVCAN_PROTOCOL_PARAM_GETSET_ID,
+	.signature = UAVCAN_PROTOCOL_PARAM_GETSET_SIGNATURE,
+	.max_size = UAVCAN_PROTOCOL_PARAM_GETSET_REQUEST_MAX_SIZE,
+};
+
+// A value of a parameter, for the response
+static void value_fill(struct uavcan_protocol_param_Value *v, uint8_t type,
+		       const struct sensor_value *sv)
+{
+	switch (type) {
+	case DRONECAN_PARAM_INTEGER:
+		v->union_tag = UAVCAN_PROTOCOL_PARAM_VALUE_INTEGER_VALUE;
+		v->integer_value = sv->val1;
+		break;
+	case DRONECAN_PARAM_REAL:
+		v->union_tag = UAVCAN_PROTOCOL_PARAM_VALUE_REAL_VALUE;
+		v->real_value = sensor_value_to_float(sv);
+		break;
+	case DRONECAN_PARAM_BOOLEAN:
+		v->union_tag = UAVCAN_PROTOCOL_PARAM_VALUE_BOOLEAN_VALUE;
+		v->boolean_value = (sv->val1 != 0);
+		break;
+	}
+}
+
+// A limit of a parameter, for the response. Limits are not for booleans.
+static void limit_fill(struct uavcan_protocol_param_NumericValue *n, uint8_t type,
+		       const struct sensor_value *sv)
+{
+	switch (type) {
+	case DRONECAN_PARAM_INTEGER:
+		n->union_tag = UAVCAN_PROTOCOL_PARAM_NUMERICVALUE_INTEGER_VALUE;
+		n->integer_value = sv->val1;
+		break;
+	case DRONECAN_PARAM_REAL:
+		n->union_tag = UAVCAN_PROTOCOL_PARAM_NUMERICVALUE_REAL_VALUE;
+		n->real_value = sensor_value_to_float(sv);
+		break;
+	}
+}
+
+// The value a client sends, as the value of a parameter of a type. An integer is fine for a real
+// parameter, any other type that does not fit is refused.
+static int value_parse(const struct uavcan_protocol_param_Value *v, uint8_t type,
+		       struct sensor_value *out)
+{
+	out->val2 = 0;
+
+	switch (type) {
+	case DRONECAN_PARAM_INTEGER:
+	case DRONECAN_PARAM_REAL:
+		if (v->union_tag == UAVCAN_PROTOCOL_PARAM_VALUE_INTEGER_VALUE) {
+			if (v->integer_value < INT32_MIN || v->integer_value > INT32_MAX) {
+				return -ERANGE;
+			}
+			out->val1 = (int32_t)v->integer_value;
+			return 0;
+		}
+		if (type == DRONECAN_PARAM_REAL &&
+		    v->union_tag == UAVCAN_PROTOCOL_PARAM_VALUE_REAL_VALUE) {
+			return sensor_value_from_float(out, v->real_value);
+		}
+		return -EINVAL;
+	case DRONECAN_PARAM_BOOLEAN:
+		if (v->union_tag != UAVCAN_PROTOCOL_PARAM_VALUE_BOOLEAN_VALUE) {
+			return -EINVAL;
+		}
+		out->val1 = (v->boolean_value != 0);
+		return 0;
+	}
+	return -EINVAL;
+}
+
+static int getset_cb(const struct device *dev, const struct dronecan_transfer *request,
+		     void *response, uint16_t response_size, void *user_data)
+{
+	struct uavcan_protocol_param_GetSetRequest req;
+	struct uavcan_protocol_param_GetSetResponse rsp = {0};
+	uint8_t buf[UAVCAN_PROTOCOL_PARAM_GETSET_RESPONSE_MAX_SIZE];
+	char name[DRONECAN_PARAM_NAME_MAX + 1];
+	const struct dronecan_param *p;
+	struct sensor_value def, cur, set;
+	uint32_t len;
+	int index;
+	int ret;
+
+	ARG_UNUSED(user_data);
+
+	// The decoder wants a CanardRxTransfer. The registry gives the payload in one piece, which
+	// libcanard reads like a single frame as long as there is no middle and no tail, for any
+	// length.
+	CanardRxTransfer view = {
+		.payload_head = request->payload,
+		.payload_len = request->payload_len,
+		.data_type_id = request->data_type_id,
+		.transfer_id = request->transfer_id,
+		.source_node_id = request->source_node_id,
+	};
+
+	if (uavcan_protocol_param_GetSetRequest_decode(&view, &req)) {
+		return -EINVAL;
+	}
+
+	// The name wins over the index
+	if (req.name.len > 0) {
+		memcpy(name, req.name.data, req.name.len);
+		name[req.name.len] = '\0';
+		index = dronecan_param_find(dev, name);
+	} else {
+		index = (req.index < dronecan_param_count(dev)) ? req.index : -ENOENT;
+	}
+
+	p = (index >= 0) ? dronecan_param_get(dev, index, &def) : NULL;
+	if (p == NULL) {
+		// No such parameter: no name, no value
+		goto encode;
+	}
+
+	if (req.value.union_tag != UAVCAN_PROTOCOL_PARAM_VALUE_EMPTY) {
+		// The answer shows the value, so a value that is refused only leaves it as it was
+		ret = value_parse(&req.value, p->type, &set);
+		if (ret == 0) {
+			ret = dronecan_param_write(dev, index, &set);
+		}
+		if (ret != 0) {
+			LOG_DBG("%s: %s not set: %d", dev->name, p->name, ret);
+		}
+	}
+
+	ret = dronecan_param_read(dev, index, &cur);
+	if (ret != 0) {
+		return ret;
+	}
+
+	rsp.name.len = strlen(p->name);
+	memcpy(rsp.name.data, p->name, rsp.name.len);
+	value_fill(&rsp.value, p->type, &cur);
+	value_fill(&rsp.default_value, p->type, &def);
+	if (p->has_min) {
+		limit_fill(&rsp.min_value, p->type, &p->min);
+	}
+	if (p->has_max) {
+		limit_fill(&rsp.max_value, p->type, &p->max);
+	}
+
+encode:
+	len = uavcan_protocol_param_GetSetResponse_encode(&rsp, buf);
+	if (len > response_size) {
+		return -ENOSPC;
+	}
+	memcpy(response, buf, len);
+	return len;
+}
+
+int dronecan_param_register(const struct device *dev)
+{
+	struct dronecan_param_table *t = table_of(dev);
+
+	if (t == NULL) {
+		return -EINVAL;
+	}
+	return dronecan_register_service(dev, &t->getset, &getset_desc, getset_cb, NULL);
+}
+
+int dronecan_param_start(const struct device *dev)
+{
+	struct dronecan_param_table *t = table_of(dev);
+	int ret;
+
+	if (t == NULL) {
+		return -EINVAL;
+	}
+	if (t->probed) {
+		return 0;
+	}
+	ret = dronecan_param_init(dev);
+	t->probed = (ret == 0);
+	return ret;
 }

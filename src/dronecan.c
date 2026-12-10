@@ -26,6 +26,10 @@
 #include <uavcan.protocol.RestartNode.h>
 #include <uavcan.protocol.dynamic_node_id.Allocation.h>
 
+#ifdef CONFIG_DRONECAN_SERVICE_PARAM
+#include "dronecan_param.h"
+#endif
+
 LOG_MODULE_REGISTER(dronecan, CONFIG_DRONECAN_LOG_LEVEL);
 
 #define DRONECAN_MAX_NODES 128 // node IDs 0..127
@@ -1007,6 +1011,16 @@ static int dronecan_init(const struct device *dev)
 		}
 	}
 #endif
+#ifdef CONFIG_DRONECAN_SERVICE_PARAM
+	{
+		int pret = dronecan_param_register(dev);
+
+		if (pret != 0) {
+			LOG_ERR("%s: GetSet registration failed: %d", dev->name, pret);
+			return pret;
+		}
+	}
+#endif
 
 	return 0;
 }
@@ -1083,6 +1097,10 @@ int dronecan_start(const struct device *dev)
 #endif
 	data->mode = DRONECAN_MODE_OPERATIONAL;
 	k_mutex_unlock(&data->canard_mtx);
+
+#ifdef CONFIG_DRONECAN_SERVICE_PARAM
+	(void)dronecan_param_start(dev);
+#endif
 
 	atomic_set(&data->started, 1);
 

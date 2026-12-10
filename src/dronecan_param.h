@@ -56,4 +56,12 @@ int dronecan_param_find(const struct device *dev, const char *name);
 // Current value of the parameter at an index, a sensor attr is read from the driver
 int dronecan_param_read(const struct device *dev, uint16_t index, struct sensor_value *val);
 
+// Set the parameter at an index: a sensor attr in its driver, which may round or refuse it, an
+// extra one within its limits (-ERANGE). Read it back afterwards.
+int dronecan_param_write(const struct device *dev, uint16_t index, const struct sensor_value *val);
+
+// GetSet: registered with the node, and the sensors are probed when the node first starts
+int dronecan_param_register(const struct device *dev);
+int dronecan_param_start(const struct device *dev);
+
 #endif // ZEPHYR_MODULES_DRONECAN_DRONECAN_PARAM_H_
