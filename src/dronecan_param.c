@@ -11,6 +11,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/util.h>
+#include <zephyr/version.h>
 
 #include <canard.h>
 #include <dronecan.h>
@@ -20,6 +21,22 @@
 #include "dronecan_param_known.h"
 
 LOG_MODULE_DECLARE(dronecan, CONFIG_DRONECAN_LOG_LEVEL);
+
+// Name of the read-only parameter that every node has, it names the stack the node runs
+#define PARAM_STACK_NAME "DRONECAN_STACK"
+
+// The version comes from git, see the CMakeLists.txt of the module
+#ifndef DRONECAN_STACK_VERSION
+#define DRONECAN_STACK_VERSION "unknown"
+#endif
+
+// What DRONECAN_STACK says, so that anyone who lists the parameters of a node can tell it runs
+// zephyr-dronecan: the version of the module and the version of Zephyr under it
+#define PARAM_STACK_VALUE									\
+	"zephyr-dronecan " DRONECAN_STACK_VERSION ", Zephyr " KERNEL_VERSION_STRING
+
+BUILD_ASSERT(sizeof(PARAM_STACK_VALUE) <= 129,
+	     "the value of DRONECAN_STACK has over 128 characters");
 
 // The type of each default sensor attribute
 #define PARAM_TYPE_SAMPLING_FREQUENCY	DRONECAN_PARAM_REAL
@@ -98,6 +115,8 @@ LOG_MODULE_DECLARE(dronecan, CONFIG_DRONECAN_LOG_LEVEL);
 #define PARAM_EXTRA_CHECK(child)								\
 	BUILD_ASSERT(sizeof(DT_PROP(child, param_name)) - 1 <= DRONECAN_PARAM_NAME_MAX,		\
 		     "parameter name is longer than 92 characters");				\
+	BUILD_ASSERT(__builtin_strcmp(DT_PROP(child, param_name), PARAM_STACK_NAME) != 0,	\
+		     "param-name is a name that every node has");				\
 	BUILD_ASSERT(DT_PROP_LEN(child, default_value) == 2,					\
 		     "default-value needs two cells: <val1 val2>");				\
 	COND_CODE_1(DT_NODE_HAS_PROP(child, min_value),						\
@@ -236,6 +255,10 @@ static struct dronecan_param_table *table_of(const struct device *dev)
 	return NULL;
 }
 
+static const struct dronecan_param builtin[] = {
+	{.name = PARAM_STACK_NAME, .type = DRONECAN_PARAM_STRING, .read_only = true},
+};
+
 static bool name_in_use(const struct dronecan_param_table *t, const char *name)
 {
 	for (uint16_t i = 0; i < t->num_active; i++) {
@@ -301,7 +324,7 @@ uint16_t dronecan_param_count(const struct device *dev)
 {
 	struct dronecan_param_table *t = table_of(dev);
 
-	return (t == NULL) ? 0 : t->num_active;
+	return (t == NULL) ? 0 : t->num_active + ARRAY_SIZE(builtin);
 }
 
 const struct dronecan_param *dronecan_param_get(const struct device *dev, uint16_t index,
@@ -309,8 +332,14 @@ const struct dronecan_param *dronecan_param_get(const struct device *dev, uint16
 {
 	struct dronecan_param_table *t = table_of(dev);
 
-	if (t == NULL || index >= t->num_active) {
+	if (t == NULL || index >= t->num_active + ARRAY_SIZE(builtin)) {
 		return NULL;
+	}
+	if (index >= t->num_active) {
+		if (def != NULL) {
+			memset(def, 0, sizeof(*def));
+		}
+		return &builtin[index - t->num_active];
 	}
 	if (def != NULL) {
 		*def = t->state[t->active[index]].def;
@@ -330,6 +359,11 @@ int dronecan_param_find(const struct device *dev, const char *name)
 			return i;
 		}
 	}
+	for (uint16_t i = 0; i < ARRAY_SIZE(builtin); i++) {
+		if (strcmp(builtin[i].name, name) == 0) {
+			return t->num_active + i;
+		}
+	}
 
 	return -ENOENT;
 }
@@ -339,8 +373,11 @@ int dronecan_param_read(const struct device *dev, uint16_t index, struct sensor_
 	struct dronecan_param_table *t = table_of(dev);
 	const struct dronecan_param *p;
 
-	if (t == NULL || index >= t->num_active || val == NULL) {
+	if (t == NULL || index >= t->num_active + ARRAY_SIZE(builtin) || val == NULL) {
 		return -EINVAL;
+	}
+	if (index >= t->num_active) {
+		return -ENOTSUP;
 	}
 
 	p = &t->params[t->active[index]];
@@ -352,14 +389,33 @@ int dronecan_param_read(const struct device *dev, uint16_t index, struct sensor_
 	return 0;
 }
 
+int dronecan_param_read_string(const struct device *dev, uint16_t index, char *buf, size_t size)
+{
+	static const char stack[] = PARAM_STACK_VALUE;
+	struct dronecan_param_table *t = table_of(dev);
+
+	if (t == NULL || index < t->num_active || index >= t->num_active + ARRAY_SIZE(builtin) ||
+	    buf == NULL) {
+		return -EINVAL;
+	}
+	if (size < sizeof(stack)) {
+		return -ENOSPC;
+	}
+	memcpy(buf, stack, sizeof(stack));
+	return sizeof(stack) - 1;
+}
+
 int dronecan_param_write(const struct device *dev, uint16_t index, const struct sensor_value *val)
 {
 	struct dronecan_param_table *t = table_of(dev);
 	const struct dronecan_param *p;
 	int64_t v;
 
-	if (t == NULL || index >= t->num_active || val == NULL) {
+	if (t == NULL || index >= t->num_active + ARRAY_SIZE(builtin) || val == NULL) {
 		return -EINVAL;
+	}
+	if (index >= t->num_active) {
+		return -EPERM;
 	}
 
 	p = &t->params[t->active[index]];
@@ -499,7 +555,7 @@ static int getset_cb(const struct device *dev, const struct dronecan_transfer *r
 
 	if (req.value.union_tag != UAVCAN_PROTOCOL_PARAM_VALUE_EMPTY) {
 		// The answer shows the value, so a value that is refused only leaves it as it was
-		ret = value_parse(&req.value, p->type, &set);
+		ret = p->read_only ? -EPERM : value_parse(&req.value, p->type, &set);
 		if (ret == 0) {
 			ret = dronecan_param_write(dev, index, &set);
 		}
@@ -508,13 +564,24 @@ static int getset_cb(const struct device *dev, const struct dronecan_transfer *r
 		}
 	}
 
+	rsp.name.len = strlen(p->name);
+	memcpy(rsp.name.data, p->name, rsp.name.len);
+	if (p->type == DRONECAN_PARAM_STRING) {
+		// No default and no limits for a string
+		ret = dronecan_param_read_string(dev, index, (char *)rsp.value.string_value.data,
+						 sizeof(rsp.value.string_value.data));
+		if (ret < 0) {
+			return ret;
+		}
+		rsp.value.union_tag = UAVCAN_PROTOCOL_PARAM_VALUE_STRING_VALUE;
+		rsp.value.string_value.len = ret;
+		goto encode;
+	}
+
 	ret = dronecan_param_read(dev, index, &cur);
 	if (ret != 0) {
 		return ret;
 	}
-
-	rsp.name.len = strlen(p->name);
-	memcpy(rsp.name.data, p->name, rsp.name.len);
 	value_fill(&rsp.value, p->type, &cur);
 	value_fill(&rsp.default_value, p->type, &def);
 	if (p->has_min) {

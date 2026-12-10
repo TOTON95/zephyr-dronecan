@@ -20,6 +20,7 @@ enum dronecan_param_type {
 	DRONECAN_PARAM_INTEGER,
 	DRONECAN_PARAM_REAL,
 	DRONECAN_PARAM_BOOLEAN,
+	DRONECAN_PARAM_STRING,
 };
 
 // This is one parameter that the devicetree can give. A sensor attr when sensor is
@@ -28,6 +29,7 @@ struct dronecan_param {
 	const char *name;
 	uint8_t type;
 	bool listed; // attr in dt, a failed probe is a warning
+	bool read_only;
 	bool has_min;
 	bool has_max;
 	const struct device *sensor;
@@ -55,6 +57,8 @@ int dronecan_param_find(const struct device *dev, const char *name);
 
 // Current value of the parameter at an index, a sensor attr is read from the driver
 int dronecan_param_read(const struct device *dev, uint16_t index, struct sensor_value *val);
+
+int dronecan_param_read_string(const struct device *dev, uint16_t index, char *buf, size_t size);
 
 // Set the parameter at an index: a sensor attr in its driver, which may round or refuse it, an
 // extra one within its limits (-ERANGE). Read it back afterwards.
