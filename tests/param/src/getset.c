@@ -239,8 +239,11 @@ ZTEST(dronecan_getset, test_get_the_stack_parameter)
 	zassert_true(rsp.value.string_value.len > strlen("zephyr-dronecan "));
 	zassert_mem_equal(rsp.value.string_value.data, "zephyr-dronecan ",
 			  strlen("zephyr-dronecan "));
-	// No default and no limits for a string
-	zassert_equal(rsp.default_value.union_tag, UAVCAN_PROTOCOL_PARAM_VALUE_EMPTY);
+	// It is its own default, and there are no limits
+	zassert_equal(rsp.default_value.union_tag, UAVCAN_PROTOCOL_PARAM_VALUE_STRING_VALUE);
+	zassert_equal(rsp.default_value.string_value.len, rsp.value.string_value.len);
+	zassert_mem_equal(rsp.default_value.string_value.data, rsp.value.string_value.data,
+			  rsp.value.string_value.len);
 	zassert_equal(rsp.min_value.union_tag, UAVCAN_PROTOCOL_PARAM_NUMERICVALUE_EMPTY);
 	zassert_equal(rsp.max_value.union_tag, UAVCAN_PROTOCOL_PARAM_NUMERICVALUE_EMPTY);
 }

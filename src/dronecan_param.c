@@ -567,7 +567,6 @@ static int getset_cb(const struct device *dev, const struct dronecan_transfer *r
 	rsp.name.len = strlen(p->name);
 	memcpy(rsp.name.data, p->name, rsp.name.len);
 	if (p->type == DRONECAN_PARAM_STRING) {
-		// No default and no limits for a string
 		ret = dronecan_param_read_string(dev, index, (char *)rsp.value.string_value.data,
 						 sizeof(rsp.value.string_value.data));
 		if (ret < 0) {
@@ -575,6 +574,7 @@ static int getset_cb(const struct device *dev, const struct dronecan_transfer *r
 		}
 		rsp.value.union_tag = UAVCAN_PROTOCOL_PARAM_VALUE_STRING_VALUE;
 		rsp.value.string_value.len = ret;
+		rsp.default_value = rsp.value;
 		goto encode;
 	}
 
