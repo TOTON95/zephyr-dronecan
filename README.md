@@ -331,6 +331,11 @@ It also answers GetNodeInfo, as `org.zephyrproject.periph` on `native_sim` and a
 `com.3dr.cn1-periph` on the Control N1, so the node shows up by name in the DroneCAN GUI Tool.
 It answers RestartNode too.
 
+It also answers GetSet. On the Control N1 the parameters are the IMUs and the magnetometer, and on
+both boards there are three of the application (`DEMO_INT`, `DEMO_REAL` and `DEMO_BOOL`) to try in
+the DroneCAN GUI Tool: Fetch All lists them, and a value inside the limits can be changed. Nothing
+is saved, so a reset brings the defaults back.
+
 ```sh
 west build -b native_sim samples/dronecan_peripheral
 west build -b control_n1 samples/dronecan_peripheral

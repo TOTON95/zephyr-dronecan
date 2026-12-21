@@ -5,6 +5,30 @@
 		can-buses = <&can_loopback0>;
 		node-id = <0>;
 		status = "okay";
+
+		// Parameters of the application, to try them in the DroneCAN GUI Tool
+		demo_int {
+			compatible = "zephyr,dronecan-param";
+			param-name = "DEMO_INT";
+			type = "integer";
+			default-value = <5 0>;
+			min-value = <0 0>;
+			max-value = <10 0>;
+		};
+
+		demo_real {
+			compatible = "zephyr,dronecan-param";
+			param-name = "DEMO_REAL";
+			type = "real";
+			default-value = <1 500000>;
+		};
+
+		demo_bool {
+			compatible = "zephyr,dronecan-param";
+			param-name = "DEMO_BOOL";
+			type = "boolean";
+			default-value = <1 0>;
+		};
 	};
 
 	dronecan_fc: dronecan_fc {
