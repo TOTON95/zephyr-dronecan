@@ -1,0 +1,52 @@
+# Copyright (c) 2026 3DR, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  A sensor the DroneCAN node exposes, with its attributes as parameters. Must be child of a
+  zephyr,dronecan node. Each parameter is named <name>.<channel>.<attribute>, with the name of
+  this node, for example imu1.accel_xyz.full_scale. Values use the units of the Zephyr sensor
+  API (m/s^2, rad/s, G, kPa, degrees Celsius).
+
+  Without channels, the channels and attributes are those of the driver of the sensor, if the
+  module knows it. With channels, those are used instead and the attributes are tried, or the ones
+  in attributes.
+
+compatible: "zephyr,dronecan-sensor"
+
+include: "base.yaml"
+
+properties:
+  sensor:
+    type: phandle
+    required: true
+    description: A DroneCAN sensor device.
+
+  channels:
+    type: string-array
+    description: |
+      Channels that get parameters. Optional for a sensor the module knows, where it
+      replaces the known list. Required for any other sensor.
+    enum:
+      - "accel_xyz"
+      - "gyro_xyz"
+      - "magn_xyz"
+      - "press"
+      - "ambient_temp"
+      - "die_temp"
+      - "distance"
+      - "voltage"
+      - "current"
+
+  attributes:
+    type: string-array
+    description: |
+      Attributes offered per channel. Without it, all of them are tried at start and
+      the ones the driver rejects are left out.
+    enum:
+      - "sampling_frequency"
+      - "oversampling"
+      - "full_scale"
+      - "offset"
+      - "lower_thresh"
+      - "upper_thresh"
+      - "hysteresis"

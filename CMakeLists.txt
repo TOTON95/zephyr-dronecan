@@ -121,6 +121,13 @@ if(CONFIG_DRONECAN)
   )
 
   zephyr_library_sources_ifdef(CONFIG_DRONECAN_SHELL src/dronecan_shell.c src/dronecan_msg_table.c)
+  if(CONFIG_DRONECAN_SERVICE_PARAM)
+    include(${CMAKE_CURRENT_LIST_DIR}/cmake/dronecan_version.cmake)
+
+    zephyr_library_sources(src/dronecan_param.c)
+    dronecan_git_describe(${CMAKE_CURRENT_LIST_DIR} stack_version)
+    zephyr_library_compile_definitions(DRONECAN_STACK_VERSION="${stack_version}")
+  endif()
 
   if(CONFIG_DRONECAN_SERVICE_GET_NODE_INFO)
     include(${CMAKE_CURRENT_LIST_DIR}/cmake/dronecan_version.cmake)

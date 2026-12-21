@@ -17,7 +17,8 @@ Built on [libcanard](https://github.com/dronecan/libcanard/), with devicetree-co
 - Optional shell commands (`CONFIG_DRONECAN_SHELL`): list nodes, show stats, monitor and subscribe to messages, publish test messages
 - GetNodeInfo service (`CONFIG_DRONECAN_SERVICE_GET_NODE_INFO`)
 - RestartNode service (`CONFIG_DRONECAN_SERVICE_RESTART_NODE`)
-- *Planned:* parameter get/set, firmware update
+- Parameters (`CONFIG_DRONECAN_SERVICE_PARAM`): the node answers GetSet with the attributes of its sensors, parameters declared in the devicetree and the stack it runs
+- *Planned:* saving the parameters (Store All, Erase All), firmware update
 - *Planned:* shell commands that decode and print message fields, and publish messages from field values (today they take message names and raw hex bytes)
 
 ## Requirements
@@ -204,6 +205,79 @@ An accepted restart is final: `dronecan_stop()` does not cancel it.
 The reset is `sys_reboot(SYS_REBOOT_COLD)`. A board or a test can replace it by defining the weak
 function `dronecan_restart_now()`.
 
+### Parameters
+
+With `CONFIG_DRONECAN_SERVICE_PARAM=y` (it needs `CONFIG_SENSOR=y`) the node answers GetSet, the
+request behind the Fetch All button of the DroneCAN GUI Tool and behind changing a value in its
+table. The parameters come from the children of the `zephyr,dronecan` node, so the table is built
+at build time from the devicetree of the application.
+
+A `zephyr,dronecan-sensor` child exposes a sensor. Its attributes, such as the sampling frequency,
+become parameters named `<child name>.<channel>.<attribute>`:
+
+```dts
+&dronecan0 {
+	imu1 {
+		compatible = "zephyr,dronecan-sensor";
+		sensor = <&imu1>;
+	};
+
+	imu2 {
+		compatible = "zephyr,dronecan-sensor";
+		sensor = <&imu2>;
+		channels = "accel_xyz", "gyro_xyz";
+		attributes = "sampling_frequency", "full_scale";
+	};
+};
+```
+
+- Without `channels`, the channels and attributes are those of the driver of the sensor, if the
+  module knows it (see below). `imu1` gets `imu1.accel_xyz.sampling_frequency`,
+  `imu1.accel_xyz.full_scale`, `imu1.gyro_xyz.sampling_frequency` and `imu1.gyro_xyz.full_scale`.
+- A sensor the module does not know needs `channels`. Without `attributes` all seven are tried
+  (`sampling_frequency`, `oversampling`, `full_scale`, `offset`, `lower_thresh`, `upper_thresh` and
+  `hysteresis`). Some drivers print an error for every attribute they do not have, so list the
+  ones the driver has.
+- The first start of the node reads each attribute and keeps the ones the driver answers for. The
+  default shown is the value the driver had then. A sensor that is not ready at that moment has no
+  parameters until the next reset.
+
+A `zephyr,dronecan-param` child is a parameter of the application:
+
+```dts
+	led_brightness {
+		compatible = "zephyr,dronecan-param";
+		param-name = "LED_BRIGHTNESS";
+		type = "integer";		// integer, real or boolean
+		default-value = <100 0>;	// <val1 val2>, val2 in millionths: <1 500000> is 1.5
+		min-value = <0 0>;		// optional
+		max-value = <100 0>;		// optional
+	};
+```
+
+The parameters are listed in the order of the devicetree, and `DRONECAN_STACK` comes last. It is a
+read-only string every node has: `zephyr-dronecan`, the version of the module from `git describe`,
+and the version of Zephyr. A name of more than 92 characters, two parameters with the same
+`param-name`, a limit that excludes the default, and a sensor that needs `channels` stop the build.
+
+GetSet finds a parameter by name, or by index when the request has no name, and an unknown name or
+index gets an empty answer, which is how a client finds the end of the list. A request with a value
+sets the parameter and the answer has the value it ended up with: a sensor attribute is set in the
+driver, which may round it or refuse it, and a parameter of the application has to be within its
+limits. A value of another type, and any value for `DRONECAN_STACK`, leaves the parameter as it is.
+An integer is accepted for a real parameter.
+
+Values use the units of the Zephyr sensor API, so the full scale of an accelerometer is in m/s² and
+that of a gyroscope in rad/s: `313.8` is 32 g and `69.8` is 4000 °/s.
+
+The module knows the ICM-42688 family and the IIM-42653 (`invensense,icm4268x`: sampling frequency
+and full scale of the accelerometer and the gyroscope) and the AK09940A
+(`asahi-kasei,ak09940a`: sampling frequency). To add a driver, see `src/dronecan_param_known.h`.
+
+Not done yet: saving. The values live in RAM and go back to their defaults at a reset, and Store
+All and Erase All of the GUI Tool get no answer. A parameter of the application cannot be read by
+the application yet, so it only shows in the tool.
+
 ### Shell
 
 With `CONFIG_SHELL=y` and `CONFIG_DRONECAN_SHELL=y` the `dc` command is available. `<dev>` is the
@@ -257,6 +331,11 @@ It also answers GetNodeInfo, as `org.zephyrproject.periph` on `native_sim` and a
 `com.3dr.cn1-periph` on the Control N1, so the node shows up by name in the DroneCAN GUI Tool.
 It answers RestartNode too.
 
+It also answers GetSet. On the Control N1 the parameters are the IMUs and the magnetometer, and on
+both boards there are three of the application (`DEMO_INT`, `DEMO_REAL` and `DEMO_BOOL`) to try in
+the DroneCAN GUI Tool: Fetch All lists them, and a value inside the limits can be changed. Nothing
+is saved, so a reset brings the defaults back.
+
 ```sh
 west build -b native_sim samples/dronecan_peripheral
 west build -b control_n1 samples/dronecan_peripheral
@@ -297,6 +376,7 @@ west twister -T tests -p native_sim
 | `tests/node_info` | GetNodeInfo, asked by a separate libcanard client: name, versions, unique ID, status and uptime |
 | `tests/restart` | RestartNode, asked by a separate libcanard client: accept, refuse, wrong magic number, short request, repeated requests, stop |
 | `tests/services` | The service registry: registration, single and multi-frame requests, handler errors, requests for other nodes, unregister, priorities |
+| `tests/param` | The parameter table (known and listed channels, probing, limits, names, `DRONECAN_STACK`) and GetSet, asked by a separate libcanard client: by name and index, the end of the list, setting, limits and types |
 | `tests/messages` | The message table and `Kconfig.messages` against the headers dronecan_dsdlc generates, for all messages |
 
 Only one node on a bus should be an allocator. The allocation server option applies to the whole
