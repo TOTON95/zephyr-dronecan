@@ -11,6 +11,11 @@ project(dronecan_param)
 # Makes the test sensor a sensor the module knows
 zephyr_include_directories(include)
 
-target_sources(app PRIVATE src/main.c src/getset.c src/storage.c src/test_sensor.c)
+target_sources(app PRIVATE src/main.c src/getset.c src/test_sensor.c)
+if(CONFIG_SETTINGS_NONE)
+  target_sources(app PRIVATE src/nostorage.c)
+else()
+  target_sources(app PRIVATE src/storage.c)
+endif()
 # The parameter table is internal to the module
 target_include_directories(app PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src)
