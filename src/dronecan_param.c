@@ -17,6 +17,7 @@
 
 #include <canard.h>
 #include <dronecan.h>
+#include <uavcan.protocol.param.ExecuteOpcode.h>
 #include <uavcan.protocol.param.GetSet.h>
 
 #include "dronecan_param.h"
@@ -223,6 +224,7 @@ struct dronecan_param_table {
 	bool probed; // the sensors were probed by the first start of the node
 	bool storage; // the settings have a storage
 	struct dronecan_service getset;
+	struct dronecan_service execute;
 };
 
 #define PARAM_INSTANCE(n)									\
@@ -603,14 +605,111 @@ encode:
 	return len;
 }
 
+// ExecuteOpcode
+
+static const struct dronecan_msg_desc execute_desc = {
+	.id = UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_ID,
+	.signature = UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_SIGNATURE,
+	.max_size = UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQUEST_MAX_SIZE,
+};
+
+// A request for the storage thread
+struct storage_request {
+	const struct device *dev;
+	struct dronecan_transfer transfer; // the payload is not kept, and not needed
+	uint8_t opcode;
+	int64_t argument;
+};
+
+K_MSGQ_DEFINE(storage_queue, sizeof(struct storage_request), CONFIG_DRONECAN_STORAGE_QUEUE_SIZE,
+	      __alignof__(struct storage_request));
+
+static void execute_respond(const struct device *dev, const struct dronecan_transfer *transfer,
+			    int64_t argument, bool ok)
+{
+	struct uavcan_protocol_param_ExecuteOpcodeResponse rsp = {.argument = argument, .ok = ok};
+	uint8_t buf[UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_RESPONSE_MAX_SIZE];
+	uint32_t len = uavcan_protocol_param_ExecuteOpcodeResponse_encode(&rsp, buf);
+	int ret = dronecan_service_respond(dev, transfer, buf, len);
+
+	if (ret != 0) {
+		LOG_WRN("%s: no answer to ExecuteOpcode: %d", dev->name, ret);
+	}
+}
+
+static void storage_thread_fn(void *a, void *b, void *c)
+{
+	struct storage_request r;
+
+	while (k_msgq_get(&storage_queue, &r, K_FOREVER) == 0) {
+		bool save = (r.opcode == UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQUEST_OPCODE_SAVE);
+		int ret = save ? dronecan_param_save(r.dev) : dronecan_param_erase(r.dev);
+
+		LOG_INF("%s: parameters %s: %d", r.dev->name, save ? "saved" : "erased", ret);
+		execute_respond(r.dev, &r.transfer, r.argument, ret == 0);
+	}
+}
+
+K_THREAD_DEFINE(dronecan_storage, CONFIG_DRONECAN_STORAGE_STACK_SIZE, storage_thread_fn, NULL, NULL,
+		NULL, CONFIG_DRONECAN_THREAD_PRIORITY + 1, 0, 0);
+
+static int execute_cb(const struct device *dev, const struct dronecan_transfer *request,
+		      void *response, uint16_t response_size, void *user_data)
+{
+	struct uavcan_protocol_param_ExecuteOpcodeRequest req;
+	struct storage_request r;
+
+	ARG_UNUSED(user_data);
+
+	CanardRxTransfer view = {
+		.payload_head = request->payload,
+		.payload_len = request->payload_len,
+		.data_type_id = request->data_type_id,
+		.transfer_id = request->transfer_id,
+		.source_node_id = request->source_node_id,
+	};
+
+	if (uavcan_protocol_param_ExecuteOpcodeRequest_decode(&view, &req)) {
+		return -EINVAL;
+	}
+
+	r.dev = dev;
+	r.transfer = *request;
+	r.transfer.payload = NULL;
+	r.transfer.payload_len = 0;
+	r.opcode = req.opcode;
+	r.argument = req.argument;
+
+	if ((req.opcode != UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQUEST_OPCODE_SAVE &&
+	     req.opcode != UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQUEST_OPCODE_ERASE) ||
+	    k_msgq_put(&storage_queue, &r, K_NO_WAIT) != 0) {
+		// Not an opcode we know, or too many requests waiting
+		struct uavcan_protocol_param_ExecuteOpcodeResponse rsp = {.argument = req.argument};
+		uint8_t buf[UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_RESPONSE_MAX_SIZE];
+		uint32_t len = uavcan_protocol_param_ExecuteOpcodeResponse_encode(&rsp, buf);
+
+		if (len > response_size) {
+			return -ENOSPC;
+		}
+		memcpy(response, buf, len);
+		return len;
+	}
+	return DRONECAN_SERVICE_DEFERRED;
+}
+
 int dronecan_param_register(const struct device *dev)
 {
 	struct dronecan_param_table *t = table_of(dev);
+	int ret;
 
 	if (t == NULL) {
 		return -EINVAL;
 	}
-	return dronecan_register_service(dev, &t->getset, &getset_desc, getset_cb, NULL);
+	ret = dronecan_register_service(dev, &t->getset, &getset_desc, getset_cb, NULL);
+	if (ret != 0) {
+		return ret;
+	}
+	return dronecan_register_service(dev, &t->execute, &execute_desc, execute_cb, NULL);
 }
 
 int dronecan_param_start(const struct device *dev)

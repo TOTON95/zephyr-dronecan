@@ -89,6 +89,23 @@ config DRONECAN_SERVICE_PARAM
 	  from the child or, for a driver the module knows, from the module.
 	  Extra parameters are declared as zephyr,dronecan-param children.
 
+config DRONECAN_STORAGE_STACK_SIZE
+	int "Parameter storage thread stack size"
+	default 2048
+	depends on DRONECAN_SERVICE_PARAM
+	help
+	  The thread that saves and erases the parameters on request. It runs the
+	  settings backend, so a larger backend may need more.
+
+config DRONECAN_STORAGE_QUEUE_SIZE
+	int "Pending save and erase requests"
+	range 1 16
+	default 4
+	depends on DRONECAN_SERVICE_PARAM
+	help
+	  Requests waiting for the storage thread. When it is full, a request is
+	  answered with ok = false.
+
 # TODO
 # config DRONECAN_PERIPHERAL
 # 	bool "Peripheral node role"
