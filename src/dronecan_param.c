@@ -658,6 +658,9 @@ static bool value_is(const struct sensor_value *a, const struct sensor_value *b)
 
 static int storage_ready(struct dronecan_param_table *t)
 {
+	if (IS_ENABLED(CONFIG_SETTINGS_NONE)) {
+		return -ENODEV;
+	}
 	if (!t->storage) {
 		t->storage = (settings_subsys_init() == 0);
 	}
