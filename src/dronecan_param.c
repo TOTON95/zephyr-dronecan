@@ -645,7 +645,12 @@ static void storage_thread_fn(void *a, void *b, void *c)
 		bool save = (r.opcode == UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQUEST_OPCODE_SAVE);
 		int ret = save ? dronecan_param_save(r.dev) : dronecan_param_erase(r.dev);
 
-		LOG_INF("%s: parameters %s: %d", r.dev->name, save ? "saved" : "erased", ret);
+		if (ret == 0) {
+			LOG_INF("%s: parameters %s", r.dev->name, save ? "saved" : "erased");
+		} else {
+			LOG_ERR("%s: parameters not %s: error %d", r.dev->name,
+				save ? "saved" : "erased", ret);
+		}
 		execute_respond(r.dev, &r.transfer, r.argument, ret == 0);
 	}
 }
@@ -761,9 +766,15 @@ static int storage_ready(struct dronecan_param_table *t)
 		return -ENODEV;
 	}
 	if (!t->storage) {
-		t->storage = (settings_subsys_init() == 0);
+		int ret = settings_subsys_init();
+
+		if (ret != 0) {
+			LOG_ERR("%s: the settings did not start: %d", t->dev->name, ret);
+			return -ENODEV;
+		}
+		t->storage = true;
 	}
-	return t->storage ? 0 : -ENODEV;
+	return 0;
 }
 
 static int load_cb(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg, void *param)
