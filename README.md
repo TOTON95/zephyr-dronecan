@@ -282,7 +282,7 @@ tool.
 
 Store All of the GUI Tool saves the parameters that differ from their default in the Zephyr
 settings, and the node applies them when it first starts. Erase All deletes them and sets the
-defaults at once. The application chooses the settings backend, for example NVS in a
+defaults at once. The application chooses the settings backend, for example ZMS in a
 `storage_partition`, and without one the node answers `ok = false`. See
 `samples/dronecan_peripheral/boards/control_n1.overlay` for an example.
 
