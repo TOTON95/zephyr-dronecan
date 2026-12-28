@@ -182,6 +182,27 @@ void dronecan_set_restart_handler(const struct device *dev, dronecan_restart_cb_
 void dronecan_restart_now(const struct device *dev);
 #endif // CONFIG_DRONECAN_SERVICE_RESTART_NODE
 
+#ifdef CONFIG_DRONECAN_SERVICE_PARAM
+
+// The value of a parameter by name, once the node has started: -ENOENT if the node has no such
+// parameter, -EINVAL if it is of another type.
+int dronecan_get_param_int(const struct device *dev, const char *name, int32_t *value);
+int dronecan_get_param_real(const struct device *dev, const char *name, float *value);
+int dronecan_get_param_bool(const struct device *dev, const char *name, bool *value);
+
+enum dronecan_param_opcode {
+	DRONECAN_PARAM_SAVE,
+	DRONECAN_PARAM_ERASE,
+};
+
+// Called in the receive thread when a client asks to save or erase the parameters. 0 accepts, and
+// -ERRNO refuses: the node answers ok = false and does nothing. Without one, it always accepts.
+typedef int (*dronecan_param_cb_t)(const struct device *dev, enum dronecan_param_opcode op,
+				   void *user_data);
+void dronecan_set_param_handler(const struct device *dev, dronecan_param_cb_t cb,
+				void *user_data);
+#endif // CONFIG_DRONECAN_SERVICE_PARAM
+
 #ifdef __cplusplus
 }
 #endif // __cplusplus

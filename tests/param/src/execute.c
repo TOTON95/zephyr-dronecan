@@ -153,8 +153,20 @@ static void before(void *fixture)
 	k_msgq_purge(&execute_msgq);
 }
 
+static int refuse_count;
+static enum dronecan_param_opcode refused_op;
+
+static int refuse(const struct device *dev, enum dronecan_param_opcode op, void *user_data)
+{
+	zassert_equal(user_data, &refuse_count);
+	refuse_count++;
+	refused_op = op;
+	return -EBUSY;
+}
+
 static void after(void *fixture)
 {
+	dronecan_set_param_handler(dc, NULL, NULL);
 	dronecan_param_erase(dc);
 	can_remove_rx_filter(can, filter_id);
 	dronecan_stop(dc);
@@ -182,6 +194,47 @@ ZTEST(dronecan_execute, test_erase)
 	zassert_true(rsp.ok);
 	zassert_equal(saved(), 0);
 	zassert_equal(test_int(), 5, "the running node is at the default too");
+}
+
+ZTEST(dronecan_execute, test_the_application_refuses_a_save)
+{
+	refuse_count = 0;
+	dronecan_set_param_handler(dc, refuse, &refuse_count);
+	set_test_int(7);
+	ask(UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQUEST_OPCODE_SAVE, 0);
+
+	zassert_false(rsp.ok);
+	zassert_equal(refuse_count, 1);
+	zassert_equal(refused_op, DRONECAN_PARAM_SAVE);
+	zassert_equal(saved(), 0, "nothing was saved");
+}
+
+ZTEST(dronecan_execute, test_the_application_refuses_an_erase)
+{
+	set_test_int(7);
+	ask(UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQUEST_OPCODE_SAVE, 0);
+	zassert_equal(saved(), 1);
+
+	refuse_count = 0;
+	dronecan_set_param_handler(dc, refuse, &refuse_count);
+	ask(UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQUEST_OPCODE_ERASE, 0);
+
+	zassert_false(rsp.ok);
+	zassert_equal(refused_op, DRONECAN_PARAM_ERASE);
+	zassert_equal(saved(), 1, "what was saved is still there");
+	zassert_equal(test_int(), 7, "and so is the value");
+}
+
+ZTEST(dronecan_execute, test_without_a_handler_the_node_accepts)
+{
+	refuse_count = 0;
+	dronecan_set_param_handler(dc, refuse, &refuse_count);
+	dronecan_set_param_handler(dc, NULL, NULL);
+	set_test_int(7);
+	ask(UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQUEST_OPCODE_SAVE, 0);
+
+	zassert_true(rsp.ok);
+	zassert_equal(refuse_count, 0);
 }
 
 ZTEST(dronecan_execute, test_an_opcode_that_does_not_exist)
