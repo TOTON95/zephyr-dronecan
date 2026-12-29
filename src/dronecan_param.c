@@ -10,11 +10,14 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/settings/settings.h>
+#include <zephyr/sys/crc.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/version.h>
 
 #include <canard.h>
 #include <dronecan.h>
+#include <uavcan.protocol.param.ExecuteOpcode.h>
 #include <uavcan.protocol.param.GetSet.h>
 
 #include "dronecan_param.h"
@@ -219,7 +222,12 @@ struct dronecan_param_table {
 	uint16_t num;
 	uint16_t num_active;
 	bool probed; // the sensors were probed by the first start of the node
+	bool storage; // the settings have a storage
 	struct dronecan_service getset;
+	struct dronecan_service execute;
+	struct k_spinlock lock;
+	dronecan_param_cb_t handler; // lock
+	void *handler_data; // lock
 };
 
 #define PARAM_INSTANCE(n)									\
@@ -600,14 +608,204 @@ encode:
 	return len;
 }
 
-int dronecan_param_register(const struct device *dev)
+// Application interface
+
+static int get_value(const struct device *dev, const char *name, enum dronecan_param_type type,
+		     struct sensor_value *val)
+{
+	int index = dronecan_param_find(dev, name);
+
+	if (index < 0) {
+		return -ENOENT;
+	}
+	if (dronecan_param_get(dev, index, NULL)->type != type) {
+		return -EINVAL;
+	}
+	return dronecan_param_read(dev, index, val);
+}
+
+int dronecan_get_param_int(const struct device *dev, const char *name, int32_t *value)
+{
+	struct sensor_value val;
+	int ret = get_value(dev, name, DRONECAN_PARAM_INTEGER, &val);
+
+	if (ret == 0) {
+		*value = val.val1;
+	}
+	return ret;
+}
+
+int dronecan_get_param_real(const struct device *dev, const char *name, float *value)
+{
+	struct sensor_value val;
+	int ret = get_value(dev, name, DRONECAN_PARAM_REAL, &val);
+
+	if (ret == 0) {
+		*value = sensor_value_to_float(&val);
+	}
+	return ret;
+}
+
+int dronecan_get_param_bool(const struct device *dev, const char *name, bool *value)
+{
+	struct sensor_value val;
+	int ret = get_value(dev, name, DRONECAN_PARAM_BOOLEAN, &val);
+
+	if (ret == 0) {
+		*value = (val.val1 != 0);
+	}
+	return ret;
+}
+
+void dronecan_set_param_handler(const struct device *dev, dronecan_param_cb_t cb,
+				void *user_data)
 {
 	struct dronecan_param_table *t = table_of(dev);
 
 	if (t == NULL) {
+		return;
+	}
+	K_SPINLOCK(&t->lock) {
+		t->handler = cb;
+		t->handler_data = user_data;
+	}
+}
+
+// ExecuteOpcode
+
+static const struct dronecan_msg_desc execute_desc = {
+	.id = UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_ID,
+	.signature = UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_SIGNATURE,
+	.max_size = UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQUEST_MAX_SIZE,
+};
+
+// A request for the storage thread
+struct storage_request {
+	const struct device *dev;
+	struct dronecan_transfer transfer; // the payload is not kept, and not needed
+	uint8_t opcode;
+	int64_t argument;
+};
+
+K_MSGQ_DEFINE(storage_queue, sizeof(struct storage_request), CONFIG_DRONECAN_STORAGE_QUEUE_SIZE,
+	      __alignof__(struct storage_request));
+
+static void execute_respond(const struct device *dev, const struct dronecan_transfer *transfer,
+			    int64_t argument, bool ok)
+{
+	struct uavcan_protocol_param_ExecuteOpcodeResponse rsp = {.argument = argument, .ok = ok};
+	uint8_t buf[UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_RESPONSE_MAX_SIZE];
+	uint32_t len = uavcan_protocol_param_ExecuteOpcodeResponse_encode(&rsp, buf);
+	int ret = dronecan_service_respond(dev, transfer, buf, len);
+
+	if (ret != 0) {
+		LOG_WRN("%s: no answer to ExecuteOpcode: %d", dev->name, ret);
+	}
+}
+
+static void storage_thread_fn(void *a, void *b, void *c)
+{
+	struct storage_request r;
+
+	while (k_msgq_get(&storage_queue, &r, K_FOREVER) == 0) {
+		bool save = (r.opcode == UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQUEST_OPCODE_SAVE);
+		int ret = save ? dronecan_param_save(r.dev) : dronecan_param_erase(r.dev);
+
+		if (ret == 0) {
+			LOG_INF("%s: parameters %s", r.dev->name, save ? "saved" : "erased");
+		} else {
+			LOG_ERR("%s: parameters not %s: error %d", r.dev->name,
+				save ? "saved" : "erased", ret);
+		}
+		execute_respond(r.dev, &r.transfer, r.argument, ret == 0);
+	}
+}
+
+K_THREAD_DEFINE(dronecan_storage, CONFIG_DRONECAN_STORAGE_STACK_SIZE, storage_thread_fn, NULL, NULL,
+		NULL, CONFIG_DRONECAN_THREAD_PRIORITY + 1, 0, 0);
+
+static bool storage_accepted(const struct device *dev, enum dronecan_param_opcode op)
+{
+	struct dronecan_param_table *t = table_of(dev);
+	dronecan_param_cb_t cb;
+	void *cb_data;
+	int ret = 0;
+
+	K_SPINLOCK(&t->lock) {
+		cb = t->handler;
+		cb_data = t->handler_data;
+	}
+	if (cb != NULL) {
+		ret = cb(dev, op, cb_data);
+		if (ret != 0) {
+			LOG_INF("%s: parameters %s refused: %d", dev->name,
+				(op == DRONECAN_PARAM_SAVE) ? "save" : "erase", ret);
+		}
+	}
+	return ret == 0;
+}
+
+static int execute_cb(const struct device *dev, const struct dronecan_transfer *request,
+		      void *response, uint16_t response_size, void *user_data)
+{
+	struct uavcan_protocol_param_ExecuteOpcodeRequest req;
+	struct storage_request r;
+
+	ARG_UNUSED(user_data);
+
+	CanardRxTransfer view = {
+		.payload_head = request->payload,
+		.payload_len = request->payload_len,
+		.data_type_id = request->data_type_id,
+		.transfer_id = request->transfer_id,
+		.source_node_id = request->source_node_id,
+	};
+
+	if (uavcan_protocol_param_ExecuteOpcodeRequest_decode(&view, &req)) {
 		return -EINVAL;
 	}
-	return dronecan_register_service(dev, &t->getset, &getset_desc, getset_cb, NULL);
+
+	r.dev = dev;
+	r.transfer = *request;
+	r.transfer.payload = NULL;
+	r.transfer.payload_len = 0;
+	r.opcode = req.opcode;
+	r.argument = req.argument;
+
+	bool save = (req.opcode == UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQUEST_OPCODE_SAVE);
+	bool erase = (req.opcode == UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQUEST_OPCODE_ERASE);
+
+	if ((save || erase) &&
+	    storage_accepted(dev, save ? DRONECAN_PARAM_SAVE : DRONECAN_PARAM_ERASE) &&
+	    k_msgq_put(&storage_queue, &r, K_NO_WAIT) == 0) {
+		return DRONECAN_SERVICE_DEFERRED;
+	}
+
+	// Not an opcode we know, refused, or too many requests waiting
+	struct uavcan_protocol_param_ExecuteOpcodeResponse rsp = {.argument = req.argument};
+	uint8_t buf[UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_RESPONSE_MAX_SIZE];
+	uint32_t len = uavcan_protocol_param_ExecuteOpcodeResponse_encode(&rsp, buf);
+
+	if (len > response_size) {
+		return -ENOSPC;
+	}
+	memcpy(response, buf, len);
+	return len;
+}
+
+int dronecan_param_register(const struct device *dev)
+{
+	struct dronecan_param_table *t = table_of(dev);
+	int ret;
+
+	if (t == NULL) {
+		return -EINVAL;
+	}
+	ret = dronecan_register_service(dev, &t->getset, &getset_desc, getset_cb, NULL);
+	if (ret != 0) {
+		return ret;
+	}
+	return dronecan_register_service(dev, &t->execute, &execute_desc, execute_cb, NULL);
 }
 
 int dronecan_param_start(const struct device *dev)
@@ -623,5 +821,194 @@ int dronecan_param_start(const struct device *dev)
 	}
 	ret = dronecan_param_init(dev);
 	t->probed = (ret == 0);
+	if (ret == 0) {
+		ret = dronecan_param_load(dev);
+		if (ret == -ENODEV) {
+			LOG_WRN("%s: the settings have no storage, the parameters are not saved",
+				dev->name);
+			ret = 0;
+		}
+	}
 	return ret;
+}
+
+// The key has only a checksum of the name, so the name is saved to tell parameters apart
+struct stored {
+	struct sensor_value value;
+	char name[DRONECAN_PARAM_NAME_MAX + 1];
+};
+
+static int param_key(const struct device *dev, const char *name, char *key, size_t size)
+{
+	int n = snprintk(key, size, "dronecan/%s/%08x", dev->name,
+			 crc32_ieee((const uint8_t *)name, strlen(name)));
+
+	return (n > 0 && (size_t)n < size) ? 0 : -ENAMETOOLONG;
+}
+
+static bool value_is(const struct sensor_value *a, const struct sensor_value *b)
+{
+	return a->val1 == b->val1 && a->val2 == b->val2;
+}
+
+static int storage_ready(struct dronecan_param_table *t)
+{
+	if (IS_ENABLED(CONFIG_SETTINGS_NONE)) {
+		return -ENODEV;
+	}
+	if (!t->storage) {
+		int ret = settings_subsys_init();
+
+		if (ret != 0) {
+			LOG_ERR("%s: the settings did not start: %d", t->dev->name, ret);
+			return -ENODEV;
+		}
+		t->storage = true;
+	}
+	return 0;
+}
+
+static int load_cb(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg, void *param)
+{
+	const struct device *dev = param;
+	struct stored s;
+	int index;
+	int ret;
+
+	if (len != sizeof(s) || read_cb(cb_arg, &s, sizeof(s)) != sizeof(s)) {
+		LOG_WRN("%s: the saved value %s is not one of ours", dev->name, key);
+		return 0;
+	}
+
+	s.name[sizeof(s.name) - 1] = '\0';
+	index = dronecan_param_find(dev, s.name);
+	if (index < 0) {
+		LOG_DBG("%s: no parameter %s any more, its saved value is ignored", dev->name,
+			s.name);
+		return 0;
+	}
+
+	ret = dronecan_param_write(dev, index, &s.value);
+	if (ret != 0) {
+		LOG_WRN("%s: the saved value of %s is not set: %d", dev->name, s.name, ret);
+	}
+	return 0;
+}
+
+int dronecan_param_load(const struct device *dev)
+{
+	struct dronecan_param_table *t = table_of(dev);
+	char subtree[SETTINGS_FULL_NAME_LEN];
+	int ret;
+
+	if (t == NULL) {
+		return -EINVAL;
+	}
+	ret = storage_ready(t);
+	if (ret != 0) {
+		return ret;
+	}
+
+	snprintk(subtree, sizeof(subtree), "dronecan/%s", dev->name);
+	return settings_load_subtree_direct(subtree, load_cb, (void *)dev);
+}
+
+int dronecan_param_save(const struct device *dev)
+{
+	struct dronecan_param_table *t = table_of(dev);
+	int result;
+	int ret;
+
+	if (t == NULL) {
+		return -EINVAL;
+	}
+	result = storage_ready(t);
+	if (result != 0) {
+		return result;
+	}
+
+	for (uint16_t i = 0; i < dronecan_param_count(dev); i++) {
+		struct sensor_value def, cur;
+		const struct dronecan_param *p = dronecan_param_get(dev, i, &def);
+		char key[SETTINGS_FULL_NAME_LEN];
+		struct stored s;
+
+		if (p->read_only || param_key(dev, p->name, key, sizeof(key)) != 0) {
+			continue;
+		}
+		ret = dronecan_param_read(dev, i, &cur);
+		if (ret == 0 && value_is(&cur, &def)) {
+			// Back at its default: nothing to keep
+			ret = settings_delete(key);
+		} else if (ret == 0) {
+			memset(&s, 0, sizeof(s));
+			s.value = cur;
+			strncpy(s.name, p->name, sizeof(s.name) - 1);
+			ret = settings_save_one(key, &s, sizeof(s));
+		}
+		if (ret != 0) {
+			LOG_ERR("%s: %s is not saved: %d", dev->name, p->name, ret);
+			result = (result == 0) ? ret : result;
+		}
+	}
+	return result;
+}
+
+struct erase {
+	const char *subtree;
+	int result;
+};
+
+// Also deletes what was saved for parameters that are not present in this firmware
+static int erase_cb(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg,
+		    void *param)
+{
+	struct erase *e = param;
+	char name[SETTINGS_FULL_NAME_LEN];
+	int ret;
+
+	snprintk(name, sizeof(name), "%s/%s", e->subtree, key);
+	ret = settings_delete(name);
+	if (ret != 0) {
+		LOG_ERR("%s is not erased: %d", name, ret);
+		e->result = (e->result == 0) ? ret : e->result;
+	}
+	return 0;
+}
+
+int dronecan_param_erase(const struct device *dev)
+{
+	struct dronecan_param_table *t = table_of(dev);
+	char subtree[SETTINGS_FULL_NAME_LEN];
+	struct erase e = {.subtree = subtree};
+	int ret;
+
+	if (t == NULL) {
+		return -EINVAL;
+	}
+	ret = storage_ready(t);
+	if (ret != 0) {
+		return ret;
+	}
+
+	snprintk(subtree, sizeof(subtree), "dronecan/%s", dev->name);
+	ret = settings_load_subtree_direct(subtree, erase_cb, &e);
+	if (ret != 0) {
+		return ret;
+	}
+
+	// The running node goes back to the defaults as well
+	for (uint16_t i = 0; i < dronecan_param_count(dev); i++) {
+		struct sensor_value def;
+		const struct dronecan_param *p = dronecan_param_get(dev, i, &def);
+
+		if (p->read_only) {
+			continue;
+		}
+		ret = dronecan_param_write(dev, i, &def);
+		if (ret != 0) {
+			LOG_WRN("%s: %s is not set to its default: %d", dev->name, p->name, ret);
+		}
+	}
+	return e.result;
 }

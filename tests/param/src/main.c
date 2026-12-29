@@ -8,6 +8,8 @@
 #include <zephyr/kernel.h>
 #include <zephyr/ztest.h>
 
+#include <dronecan.h>
+
 #include "dronecan_param.h"
 #include "test_sensor.h"
 
@@ -249,6 +251,45 @@ ZTEST(dronecan_param, test_init_again_gives_the_same_list)
 	for (uint16_t i = 0; i < ARRAY_SIZE(names); i++) {
 		zassert_str_equal(dronecan_param_get(dc, i, NULL)->name, names[i]);
 	}
+}
+
+ZTEST(dronecan_param, test_the_application_reads_a_parameter_by_name)
+{
+	int32_t i;
+	float f;
+	bool b;
+
+	zassert_ok(dronecan_get_param_int(dc, "TEST_INT", &i));
+	zassert_equal(i, 5);
+	zassert_ok(dronecan_get_param_real(dc, "TEST_REAL", &f));
+	zassert_equal(f, 1.5f);
+	zassert_ok(dronecan_get_param_bool(dc, "TEST_BOOL", &b));
+	zassert_true(b);
+
+	// What a client sets is what the application reads
+	struct sensor_value set = {7, 0};
+
+	zassert_ok(dronecan_param_write(dc, dronecan_param_find(dc, "TEST_INT"), &set));
+	zassert_ok(dronecan_get_param_int(dc, "TEST_INT", &i));
+	zassert_equal(i, 7);
+
+	// A sensor attribute is read from its driver
+	zassert_ok(dronecan_get_param_real(dc, "imu_a.accel_xyz.sampling_frequency", &f));
+	zassert_equal(f, 100.0f);
+}
+
+ZTEST(dronecan_param, test_the_application_reads_with_the_wrong_name_or_type)
+{
+	int32_t i;
+	float f;
+	bool b;
+
+	zassert_equal(dronecan_get_param_int(dc, "NO_SUCH_PARAM", &i), -ENOENT);
+	zassert_equal(dronecan_get_param_int(dc, "TEST_REAL", &i), -EINVAL);
+	zassert_equal(dronecan_get_param_real(dc, "TEST_BOOL", &f), -EINVAL);
+	zassert_equal(dronecan_get_param_bool(dc, "TEST_INT", &b), -EINVAL);
+	// A string cannot be read this way
+	zassert_equal(dronecan_get_param_int(dc, "DRONECAN_STACK", &i), -EINVAL);
 }
 
 ZTEST(dronecan_param, test_bad_arguments)

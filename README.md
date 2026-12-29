@@ -18,7 +18,8 @@ Built on [libcanard](https://github.com/dronecan/libcanard/), with devicetree-co
 - GetNodeInfo service (`CONFIG_DRONECAN_SERVICE_GET_NODE_INFO`)
 - RestartNode service (`CONFIG_DRONECAN_SERVICE_RESTART_NODE`)
 - Parameters (`CONFIG_DRONECAN_SERVICE_PARAM`): the node answers GetSet with the attributes of its sensors, parameters declared in the devicetree and the stack it runs
-- *Planned:* saving the parameters (Store All, Erase All), firmware update
+- Saved parameters: Store All and Erase All keep them in the settings, so they survive a reset
+- *Planned:* firmware update
 - *Planned:* shell commands that decode and print message fields, and publish messages from field values (today they take message names and raw hex bytes)
 
 ## Requirements
@@ -267,16 +268,36 @@ driver, which may round it or refuse it, and a parameter of the application has 
 limits. A value of another type, and any value for `DRONECAN_STACK`, leaves the parameter as it is.
 An integer is accepted for a real parameter.
 
-Values use the units of the Zephyr sensor API, so the full scale of an accelerometer is in m/s² and
-that of a gyroscope in rad/s: `313.8` is 32 g and `69.8` is 4000 °/s.
+Values use the units of the Zephyr sensor API, not those of the DroneCAN messages, which the node
+converts when it encodes them:
+
+| Attribute | Unit |
+|---|---|
+| accelerometer | m/s² (`313.8` is 32 g) |
+| gyroscope | rad/s (`69.8` is 4000 °/s) |
+| magnetometer | gauss |
+| sampling frequency | Hz |
+| pressure, temperature | kPa, °C |
 
 The module knows the ICM-42688 family and the IIM-42653 (`invensense,icm4268x`: sampling frequency
 and full scale of the accelerometer and the gyroscope) and the AK09940A
 (`asahi-kasei,ak09940a`: sampling frequency). To add a driver, see `src/dronecan_param_known.h`.
 
-Not done yet: saving. The values live in RAM and go back to their defaults at a reset, and Store
-All and Erase All of the GUI Tool get no answer. A parameter of the application cannot be read by
-the application yet, so it only shows in the tool.
+The application reads a parameter by name with `dronecan_get_param_int()`,
+`dronecan_get_param_real()` or `dronecan_get_param_bool()`, once the node has started. They return
+-ENOENT for an unknown name and -EINVAL for a parameter of another type.
+
+#### Saving
+
+Store All of the GUI Tool saves the parameters that differ from their default in the Zephyr
+settings, and the node applies them when it first starts. Erase All deletes them and sets the
+defaults at once. The application chooses the settings backend, for example ZMS in a
+`storage_partition`, and without one the node answers `ok = false`. See
+`samples/dronecan_peripheral/boards/control_n1.overlay` for an example.
+
+The application can refuse a save or an erase, for example while armed, with
+`dronecan_set_param_handler()`. The handler runs in the receive thread: 0 accepts, and a negative
+errno makes the node answer `ok = false`. Without a handler the node always accepts.
 
 ### Shell
 
@@ -333,8 +354,9 @@ It answers RestartNode too.
 
 It also answers GetSet. On the Control N1 the parameters are the IMUs and the magnetometer, and on
 both boards there are three of the application (`DEMO_INT`, `DEMO_REAL` and `DEMO_BOOL`) to try in
-the DroneCAN GUI Tool: Fetch All lists them, and a value inside the limits can be changed. Nothing
-is saved, so a reset brings the defaults back.
+the DroneCAN GUI Tool: Fetch All lists them, and a value inside the limits can be changed. Store
+All saves what differs from the defaults and a reset keeps it, and Erase All brings the defaults
+back.
 
 ```sh
 west build -b native_sim samples/dronecan_peripheral
@@ -376,7 +398,7 @@ west twister -T tests -p native_sim
 | `tests/node_info` | GetNodeInfo, asked by a separate libcanard client: name, versions, unique ID, status and uptime |
 | `tests/restart` | RestartNode, asked by a separate libcanard client: accept, refuse, wrong magic number, short request, repeated requests, stop |
 | `tests/services` | The service registry: registration, single and multi-frame requests, handler errors, requests for other nodes, unregister, priorities |
-| `tests/param` | The parameter table (known and listed channels, probing, limits, names, `DRONECAN_STACK`) and GetSet, asked by a separate libcanard client: by name and index, the end of the list, setting, limits and types |
+| `tests/param` | The parameter table (known and listed channels, probing, limits, names, `DRONECAN_STACK`) and GetSet, asked by a separate libcanard client: by name and index, the end of the list, setting, limits and types; saving them, and ExecuteOpcode |
 | `tests/messages` | The message table and `Kconfig.messages` against the headers dronecan_dsdlc generates, for all messages |
 
 Only one node on a bus should be an allocator. The allocation server option applies to the whole

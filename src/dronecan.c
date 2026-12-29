@@ -1046,6 +1046,10 @@ int dronecan_start(const struct device *dev)
 		goto out;
 	}
 
+#ifdef CONFIG_DRONECAN_SERVICE_PARAM
+	(void)dronecan_param_start(dev);
+#endif
+
 	// The bitrate comes from the controller's devicetree node, classic CAN only.
 	ret = can_set_mode(can, IS_ENABLED(CONFIG_DRONECAN_LOOPBACK_MODE) ? CAN_MODE_LOOPBACK
 									 : CAN_MODE_NORMAL);
@@ -1097,10 +1101,6 @@ int dronecan_start(const struct device *dev)
 #endif
 	data->mode = DRONECAN_MODE_OPERATIONAL;
 	k_mutex_unlock(&data->canard_mtx);
-
-#ifdef CONFIG_DRONECAN_SERVICE_PARAM
-	(void)dronecan_param_start(dev);
-#endif
 
 	atomic_set(&data->started, 1);
 

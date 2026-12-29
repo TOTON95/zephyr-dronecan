@@ -63,3 +63,18 @@
 &board_cdc_acm_uart {
 	hw-flow-control;
 };
+
+// The saved parameters have the last 256 KB of the flash, in the second bank
+&slot0_partition {
+	reg = <0x00020000 DT_SIZE_K(1664)>;
+};
+
+&flash0 {
+	partitions {
+		storage_partition: partition@1c0000 {
+			compatible = "zephyr,mapped-partition";
+			label = "storage";
+			reg = <0x001c0000 DT_SIZE_K(256)>;
+		};
+	};
+};

@@ -68,4 +68,9 @@ int dronecan_param_write(const struct device *dev, uint16_t index, const struct 
 int dronecan_param_register(const struct device *dev);
 int dronecan_param_start(const struct device *dev);
 
+// Saved values: save keeps the ones that differ from their default, erase goes back to the defaults
+int dronecan_param_load(const struct device *dev);
+int dronecan_param_save(const struct device *dev);
+int dronecan_param_erase(const struct device *dev);
+
 #endif // ZEPHYR_MODULES_DRONECAN_DRONECAN_PARAM_H_
