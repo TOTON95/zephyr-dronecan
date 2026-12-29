@@ -16,6 +16,7 @@
 #include "dronecan_param.h"
 
 static const struct device *const dc = DEVICE_DT_GET(DT_NODELABEL(dronecan0));
+static const struct device *const imu0 = DEVICE_DT_GET(DT_NODELABEL(imu0));
 static const struct shell *sh;
 
 // Runs a command and leaves its output in `out`
@@ -46,7 +47,11 @@ static void before(void *fixture)
 
 static void after(void *fixture)
 {
-	// The extra parameters go back to their defaults
+	// Nothing stays saved, the extra parameters go back to their defaults and the fake sensor too
+	const struct sensor_value accel_hz = {100, 0};
+
+	dronecan_param_erase(dc);
+	sensor_attr_set(imu0, SENSOR_CHAN_ACCEL_XYZ, SENSOR_ATTR_SAMPLING_FREQUENCY, &accel_hz);
 	dronecan_param_init(dc);
 	dronecan_stop(dc);
 }
