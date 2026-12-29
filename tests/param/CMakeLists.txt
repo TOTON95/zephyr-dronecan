@@ -11,7 +11,7 @@ project(dronecan_param)
 # Makes the test sensor a sensor the module knows
 zephyr_include_directories(include)
 
-target_sources(app PRIVATE src/main.c src/getset.c src/test_sensor.c)
+target_sources(app PRIVATE src/main.c src/getset.c src/shell.c src/test_sensor.c)
 if(CONFIG_SETTINGS_NONE)
   target_sources(app PRIVATE src/nostorage.c)
 else()
