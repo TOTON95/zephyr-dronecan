@@ -268,15 +268,24 @@ driver, which may round it or refuse it, and a parameter of the application has 
 limits. A value of another type, and any value for `DRONECAN_STACK`, leaves the parameter as it is.
 An integer is accepted for a real parameter.
 
-Values use the units of the Zephyr sensor API, so the full scale of an accelerometer is in m/s² and
-that of a gyroscope in rad/s: `313.8` is 32 g and `69.8` is 4000 °/s.
+Values use the units of the Zephyr sensor API, not those of the DroneCAN messages, which the node
+converts when it encodes them:
+
+| Attribute | Unit |
+|---|---|
+| accelerometer | m/s² (`313.8` is 32 g) |
+| gyroscope | rad/s (`69.8` is 4000 °/s) |
+| magnetometer | gauss |
+| sampling frequency | Hz |
+| pressure, temperature | kPa, °C |
 
 The module knows the ICM-42688 family and the IIM-42653 (`invensense,icm4268x`: sampling frequency
 and full scale of the accelerometer and the gyroscope) and the AK09940A
 (`asahi-kasei,ak09940a`: sampling frequency). To add a driver, see `src/dronecan_param_known.h`.
 
-A parameter of the application cannot be read by the application yet, so it only shows in the
-tool.
+The application reads a parameter by name with `dronecan_get_param_int()`,
+`dronecan_get_param_real()` or `dronecan_get_param_bool()`, once the node has started. They return
+-ENOENT for an unknown name and -EINVAL for a parameter of another type.
 
 #### Saving
 
@@ -285,6 +294,10 @@ settings, and the node applies them when it first starts. Erase All deletes them
 defaults at once. The application chooses the settings backend, for example ZMS in a
 `storage_partition`, and without one the node answers `ok = false`. See
 `samples/dronecan_peripheral/boards/control_n1.overlay` for an example.
+
+The application can refuse a save or an erase, for example while armed, with
+`dronecan_set_param_handler()`. The handler runs in the receive thread: 0 accepts, and a negative
+errno makes the node answer `ok = false`. Without a handler the node always accepts.
 
 ### Shell
 
