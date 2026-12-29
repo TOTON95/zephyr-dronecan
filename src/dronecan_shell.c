@@ -652,6 +652,35 @@ static int cmd_param_set(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int param_storage(const struct shell *sh, const char *name, bool save)
+{
+	const struct device *dev = find_dev(sh, name);
+	int ret;
+
+	if (dev == NULL) {
+		return -ENODEV;
+	}
+	ret = save ? dronecan_param_save(dev) : dronecan_param_erase(dev);
+	if (ret == 0) {
+		shell_print(sh, "parameters %s", save ? "saved" : "erased");
+	} else if (ret == -ENODEV) {
+		shell_error(sh, "the settings have no storage");
+	} else {
+		shell_error(sh, "parameters not %s: error %d", save ? "saved" : "erased", ret);
+	}
+	return ret;
+}
+
+static int cmd_param_save(const struct shell *sh, size_t argc, char **argv)
+{
+	return param_storage(sh, argv[1], true);
+}
+
+static int cmd_param_erase(const struct shell *sh, size_t argc, char **argv)
+{
+	return param_storage(sh, argv[1], false);
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(dc_param_cmds,
 	SHELL_CMD_ARG(list, NULL, "List the parameters and their values\n"
 		      "Usage: dc param list <device>", cmd_param_list, 2, 0),
@@ -659,6 +688,10 @@ SHELL_STATIC_SUBCMD_SET_CREATE(dc_param_cmds,
 		      "Usage: dc param get <device> <name>", cmd_param_get, 3, 0),
 	SHELL_CMD_ARG(set, NULL, "Set a parameter, it is not saved\n"
 		      "Usage: dc param set <device> <name> <value>", cmd_param_set, 4, 0),
+	SHELL_CMD_ARG(save, NULL, "Save the parameters that differ from their default\n"
+		      "Usage: dc param save <device>", cmd_param_save, 2, 0),
+	SHELL_CMD_ARG(erase, NULL, "Erase the saved parameters and set the defaults\n"
+		      "Usage: dc param erase <device>", cmd_param_erase, 2, 0),
 	SHELL_SUBCMD_SET_END);
 #endif // CONFIG_DRONECAN_SHELL_PARAM
 

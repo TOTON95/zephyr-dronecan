@@ -134,3 +134,40 @@ ZTEST(dronecan_shell_param, test_what_is_not_valid_is_refused)
 	zassert_equal(run("dc param get dronecan0 NO_SUCH", &out), -ENOENT);
 	zassert_equal(run("dc param get nodev TEST_INT", &out), -ENODEV);
 }
+
+#ifdef CONFIG_SETTINGS_NONE
+ZTEST(dronecan_shell_param, test_without_storage_save_and_erase_say_so)
+{
+	const char *out;
+
+	zassert_equal(run("dc param save dronecan0", &out), -ENODEV);
+	zassert_not_null(strstr(out, "no storage"), "%s", out);
+	zassert_equal(run("dc param erase dronecan0", &out), -ENODEV);
+}
+#else
+ZTEST(dronecan_shell_param, test_save_keeps_a_value_and_erase_goes_back_to_the_default)
+{
+	const char *out;
+	int32_t i;
+
+	zassert_ok(run("dc param set dronecan0 TEST_INT 7", &out));
+	zassert_ok(run("dc param save dronecan0", &out));
+	zassert_not_null(strstr(out, "parameters saved"), "%s", out);
+
+	// What a reset does
+	zassert_ok(dronecan_param_init(dc));
+	zassert_ok(dronecan_param_load(dc));
+	zassert_ok(dronecan_get_param_int(dc, "TEST_INT", &i));
+	zassert_equal(i, 7);
+
+	zassert_ok(run("dc param erase dronecan0", &out));
+	zassert_not_null(strstr(out, "parameters erased"), "%s", out);
+	zassert_ok(dronecan_get_param_int(dc, "TEST_INT", &i));
+	zassert_equal(i, 5);
+
+	zassert_ok(dronecan_param_init(dc));
+	zassert_ok(dronecan_param_load(dc));
+	zassert_ok(dronecan_get_param_int(dc, "TEST_INT", &i));
+	zassert_equal(i, 5, "nothing is left to load");
+}
+#endif

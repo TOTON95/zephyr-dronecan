@@ -301,7 +301,7 @@ config DRONECAN_SHELL_PARAM
 	depends on DRONECAN_SERVICE_PARAM
 	default y
 	help
-	  List, read and set the parameters of a node
+	  List, read, set, save and erase the parameters of a node
 
 config DRONECAN_SHELL_PERIPHERAL
 	bool "dc peripheral"
