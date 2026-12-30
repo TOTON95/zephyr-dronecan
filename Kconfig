@@ -296,6 +296,13 @@ config DRONECAN_SHELL_MONITOR_TYPES
 	help
 	  One subscription is used per message type.
 
+config DRONECAN_SHELL_PARAM
+	bool "dc param"
+	depends on DRONECAN_SERVICE_PARAM
+	default y
+	help
+	  List, read, set, save and erase the parameters of a node
+
 config DRONECAN_SHELL_PERIPHERAL
 	bool "dc peripheral"
 	depends on DRONECAN_DNIA_CLIENT

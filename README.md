@@ -19,6 +19,7 @@ Built on [libcanard](https://github.com/dronecan/libcanard/), with devicetree-co
 - RestartNode service (`CONFIG_DRONECAN_SERVICE_RESTART_NODE`)
 - Parameters (`CONFIG_DRONECAN_SERVICE_PARAM`): the node answers GetSet with the attributes of its sensors, parameters declared in the devicetree and the stack it runs
 - Saved parameters: Store All and Erase All keep them in the settings, so they survive a reset
+- Shell commands for the parameters (`CONFIG_DRONECAN_SHELL_PARAM`): list, read, set, save and erase them
 - *Planned:* firmware update
 - *Planned:* shell commands that decode and print message fields, and publish messages from field values (today they take message names and raw hex bytes)
 
@@ -310,12 +311,28 @@ devicetree device name and `<msg>` the full DSDL name of an enabled message.
 | `dc msgs` | Enabled messages |
 | `dc status <dev>` | Node ID, counters, memory pool use and CAN controller state and error counters |
 | `dc nodes <dev>` | Nodes seen on the bus (needs `CONFIG_DRONECAN_NODE_TABLE`) |
+| `dc param list <dev>` | The parameters and their values (needs `CONFIG_DRONECAN_SERVICE_PARAM`) |
+| `dc param get <dev> <name>` | The value of one parameter |
+| `dc param set <dev> <name> <value>` | Set a parameter and print the value it ended up with, it is not saved |
+| `dc param save <dev>` | Save the parameters that differ from their default |
+| `dc param erase <dev>` | Erase the saved parameters and set the defaults |
 | `dc subscribe <dev> <msg>` | Print each received message as hex bytes |
 | `dc unsubscribe <dev> <msg>` | Stop printing it |
 | `dc monitor <dev> on\|off\|show` | Count the messages of every enabled type |
 | `dc peripheral <dev> [timeout s]` | Ask an allocator for a node ID (the node needs `node-id = <0>`; needs `CONFIG_DRONECAN_DNIA_CLIENT`) |
 | `dc publish <dev> <msg> <hex> [-r <hz>]` | Broadcast raw bytes, once or repeated at a rate |
 | `dc unpublish <dev> <msg>` | Stop a repeated message |
+
+Until the node has started, `dc param list` shows only `DRONECAN_STACK`. Values use Zephyr units,
+and `set` prints the value the driver kept. `save` and `erase` work as Store All and Erase All, and
+the handler of the application is not asked.
+
+```
+uart:~$ dc param set dronecan imu1.accel_xyz.sampling_frequency 200
+imu1.accel_xyz.sampling_frequency = 200
+uart:~$ dc param save dronecan
+parameters saved
+```
 
 ## Samples
 

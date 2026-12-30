@@ -3,7 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <ctype.h>
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -17,6 +19,7 @@
 #include <dronecan.h>
 
 #include "dronecan_msg_table.h"
+#include "dronecan_param.h"
 
 #define DC_DEV(node) DEVICE_DT_GET(node),
 static const struct device *const dc_devs[] = {
@@ -468,6 +471,230 @@ static int cmd_peripheral(const struct shell *sh, size_t argc, char **argv)
 }
 #endif // CONFIG_DRONECAN_SHELL_PERIPHERAL
 
+#ifdef CONFIG_DRONECAN_SHELL_PARAM
+
+// The value of a parameter as text, a real without the zeros at its end
+static void param_value_str(const struct device *dev, uint16_t index,
+			    const struct dronecan_param *p, char *buf, size_t size)
+{
+	struct sensor_value v;
+	int ret;
+
+	if (p->type == DRONECAN_PARAM_STRING) {
+		ret = dronecan_param_read_string(dev, index, buf, size);
+		if (ret < 0) {
+			snprintf(buf, size, "error %d", ret);
+		}
+		return;
+	}
+	ret = dronecan_param_read(dev, index, &v);
+	if (ret != 0) {
+		snprintf(buf, size, "error %d", ret);
+	} else if (p->type == DRONECAN_PARAM_BOOLEAN) {
+		snprintf(buf, size, "%s", v.val1 != 0 ? "true" : "false");
+	} else if (p->type == DRONECAN_PARAM_INTEGER) {
+		snprintf(buf, size, "%d", v.val1);
+	} else {
+		int len = snprintf(buf, size, "%s%d.%06d", (v.val1 < 0 || v.val2 < 0) ? "-" : "",
+				   abs(v.val1), abs(v.val2));
+
+		while (len > 0 && len < size && buf[len - 1] == '0' && buf[len - 2] != '.') {
+			buf[--len] = '\0';
+		}
+	}
+}
+
+// A real as sensor value, up to 6 decimals
+static int parse_real(const char *s, struct sensor_value *out)
+{
+	bool neg = (*s == '-');
+	int32_t whole = 0, frac = 0, scale = 100000;
+
+	if (*s == '-' || *s == '+') {
+		s++;
+	}
+	if (!isdigit((unsigned char)*s) && *s != '.') {
+		return -EINVAL;
+	}
+	for (; isdigit((unsigned char)*s); s++) {
+		if (whole > (INT32_MAX - 9) / 10) {
+			return -ERANGE;
+		}
+		whole = whole * 10 + (*s - '0');
+	}
+	if (*s == '.') {
+		for (s++; isdigit((unsigned char)*s); s++, scale /= 10) {
+			frac += (*s - '0') * scale;
+		}
+	}
+	if (*s != '\0') {
+		return -EINVAL;
+	}
+	out->val1 = neg ? -whole : whole;
+	out->val2 = neg ? -frac : frac;
+	return 0;
+}
+
+static int parse_value(const char *s, enum dronecan_param_type type, struct sensor_value *out)
+{
+	char *end;
+	long l;
+
+	switch (type) {
+	case DRONECAN_PARAM_INTEGER:
+		l = strtol(s, &end, 0);
+		if (*s == '\0' || *end != '\0') {
+			return -EINVAL;
+		}
+		if (l < INT32_MIN || l > INT32_MAX) {
+			return -ERANGE;
+		}
+		out->val1 = l;
+		out->val2 = 0;
+		return 0;
+	case DRONECAN_PARAM_BOOLEAN:
+		out->val2 = 0;
+		if (strcmp(s, "true") == 0 || strcmp(s, "1") == 0) {
+			out->val1 = 1;
+		} else if (strcmp(s, "false") == 0 || strcmp(s, "0") == 0) {
+			out->val1 = 0;
+		} else {
+			return -EINVAL;
+		}
+		return 0;
+	default:
+		return parse_real(s, out);
+	}
+}
+
+static int cmd_param_list(const struct shell *sh, size_t argc, char **argv)
+{
+	const struct device *dev = find_dev(sh, argv[1]);
+	char buf[48];
+
+	if (dev == NULL) {
+		return -ENODEV;
+	}
+	for (uint16_t i = 0; i < dronecan_param_count(dev); i++) {
+		const struct dronecan_param *p = dronecan_param_get(dev, i, NULL);
+
+		param_value_str(dev, i, p, buf, sizeof(buf));
+		shell_print(sh, "%3u  %s = %s", i, p->name, buf);
+	}
+	return 0;
+}
+
+// The parameter by name, or an error printed
+static const struct dronecan_param *param_by_name(const struct shell *sh,
+						  const struct device *dev, const char *name,
+						  int *index)
+{
+	*index = dronecan_param_find(dev, name);
+	if (*index < 0) {
+		shell_error(sh, "no parameter %s (see 'dc param list %s')", name, dev->name);
+		return NULL;
+	}
+	return dronecan_param_get(dev, *index, NULL);
+}
+
+static int cmd_param_get(const struct shell *sh, size_t argc, char **argv)
+{
+	const struct device *dev = find_dev(sh, argv[1]);
+	const struct dronecan_param *p;
+	char buf[48];
+	int index;
+
+	if (dev == NULL) {
+		return -ENODEV;
+	}
+	p = param_by_name(sh, dev, argv[2], &index);
+	if (p == NULL) {
+		return -ENOENT;
+	}
+	param_value_str(dev, index, p, buf, sizeof(buf));
+	shell_print(sh, "%s = %s", p->name, buf);
+	return 0;
+}
+
+static int cmd_param_set(const struct shell *sh, size_t argc, char **argv)
+{
+	const struct device *dev = find_dev(sh, argv[1]);
+	const struct dronecan_param *p;
+	struct sensor_value v;
+	char buf[48];
+	int index, ret;
+
+	if (dev == NULL) {
+		return -ENODEV;
+	}
+	p = param_by_name(sh, dev, argv[2], &index);
+	if (p == NULL) {
+		return -ENOENT;
+	}
+	if (p->read_only || p->type == DRONECAN_PARAM_STRING) {
+		shell_error(sh, "%s is read only", p->name);
+		return -EPERM;
+	}
+	ret = parse_value(argv[3], p->type, &v);
+	if (ret != 0) {
+		shell_error(sh, "%s is not a valid value for %s", argv[3], p->name);
+		return ret;
+	}
+	ret = dronecan_param_write(dev, index, &v);
+	if (ret != 0) {
+		shell_error(sh, "%s not set: %s", p->name,
+			    ret == -ERANGE ? "out of its limits" : "refused");
+		return ret;
+	}
+	// The driver may have rounded it
+	param_value_str(dev, index, p, buf, sizeof(buf));
+	shell_print(sh, "%s = %s", p->name, buf);
+	return 0;
+}
+
+static int param_storage(const struct shell *sh, const char *name, bool save)
+{
+	const struct device *dev = find_dev(sh, name);
+	int ret;
+
+	if (dev == NULL) {
+		return -ENODEV;
+	}
+	ret = save ? dronecan_param_save(dev) : dronecan_param_erase(dev);
+	if (ret == 0) {
+		shell_print(sh, "parameters %s", save ? "saved" : "erased");
+	} else if (ret == -ENODEV) {
+		shell_error(sh, "the settings have no storage");
+	} else {
+		shell_error(sh, "parameters not %s: error %d", save ? "saved" : "erased", ret);
+	}
+	return ret;
+}
+
+static int cmd_param_save(const struct shell *sh, size_t argc, char **argv)
+{
+	return param_storage(sh, argv[1], true);
+}
+
+static int cmd_param_erase(const struct shell *sh, size_t argc, char **argv)
+{
+	return param_storage(sh, argv[1], false);
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(dc_param_cmds,
+	SHELL_CMD_ARG(list, NULL, "List the parameters and their values\n"
+		      "Usage: dc param list <device>", cmd_param_list, 2, 0),
+	SHELL_CMD_ARG(get, NULL, "Value of a parameter\n"
+		      "Usage: dc param get <device> <name>", cmd_param_get, 3, 0),
+	SHELL_CMD_ARG(set, NULL, "Set a parameter, it is not saved\n"
+		      "Usage: dc param set <device> <name> <value>", cmd_param_set, 4, 0),
+	SHELL_CMD_ARG(save, NULL, "Save the parameters that differ from their default\n"
+		      "Usage: dc param save <device>", cmd_param_save, 2, 0),
+	SHELL_CMD_ARG(erase, NULL, "Erase the saved parameters and set the defaults\n"
+		      "Usage: dc param erase <device>", cmd_param_erase, 2, 0),
+	SHELL_SUBCMD_SET_END);
+#endif // CONFIG_DRONECAN_SHELL_PARAM
+
 SHELL_STATIC_SUBCMD_SET_CREATE(dc_cmds,
 	SHELL_CMD_ARG(list, NULL, "List the DroneCAN devices", cmd_list, 1, 0),
 	SHELL_CMD_ARG(msgs, NULL, "List the enabled messages", cmd_msgs, 1, 0),
@@ -484,6 +711,9 @@ SHELL_STATIC_SUBCMD_SET_CREATE(dc_cmds,
 		      "Usage: dc subscribe <device> <message>", cmd_subscribe, 3, 0),
 	SHELL_CMD_ARG(unsubscribe, NULL, "Stop printing a message\n"
 		      "Usage: dc unsubscribe <device> <message>", cmd_unsubscribe, 3, 0),
+#endif
+#ifdef CONFIG_DRONECAN_SHELL_PARAM
+	SHELL_CMD(param, &dc_param_cmds, "List, read and set the parameters", NULL),
 #endif
 #ifdef CONFIG_DRONECAN_SHELL_PERIPHERAL
 	SHELL_CMD_ARG(peripheral, NULL, "Ask an allocator for the node ID of an anonymous node\n"

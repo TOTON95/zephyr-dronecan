@@ -895,6 +895,9 @@ static int load_cb(const char *key, size_t len, settings_read_cb read_cb, void *
 	return 0;
 }
 
+// The storage thread and the shell can save or erase at the same time
+K_MUTEX_DEFINE(storage_lock);
+
 int dronecan_param_load(const struct device *dev)
 {
 	struct dronecan_param_table *t = table_of(dev);
@@ -913,7 +916,7 @@ int dronecan_param_load(const struct device *dev)
 	return settings_load_subtree_direct(subtree, load_cb, (void *)dev);
 }
 
-int dronecan_param_save(const struct device *dev)
+static int param_save(const struct device *dev)
 {
 	struct dronecan_param_table *t = table_of(dev);
 	int result;
@@ -976,7 +979,7 @@ static int erase_cb(const char *key, size_t len, settings_read_cb read_cb, void 
 	return 0;
 }
 
-int dronecan_param_erase(const struct device *dev)
+static int param_erase(const struct device *dev)
 {
 	struct dronecan_param_table *t = table_of(dev);
 	char subtree[SETTINGS_FULL_NAME_LEN];
@@ -1011,4 +1014,24 @@ int dronecan_param_erase(const struct device *dev)
 		}
 	}
 	return e.result;
+}
+
+int dronecan_param_save(const struct device *dev)
+{
+	int ret;
+
+	k_mutex_lock(&storage_lock, K_FOREVER);
+	ret = param_save(dev);
+	k_mutex_unlock(&storage_lock);
+	return ret;
+}
+
+int dronecan_param_erase(const struct device *dev)
+{
+	int ret;
+
+	k_mutex_lock(&storage_lock, K_FOREVER);
+	ret = param_erase(dev);
+	k_mutex_unlock(&storage_lock);
+	return ret;
 }
